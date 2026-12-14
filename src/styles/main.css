@@ -1,0 +1,2264 @@
+/* ==========================================================================
+   Nozk Blocks
+   方針: 道具っぽく地味に。装飾は最小限、色はブロックの種類を表すためだけに使う。
+   ブロック内は折り返さない（形が崩れないこと優先、はみ出たら作業エリアを横スクロール）。
+   ========================================================================== */
+
+:root {
+  color-scheme: light dark;
+  --canvas: #f2f2ef;
+  --panel: #ffffff;
+  --subtle: #f7f7f5;
+  --hover: #efefeb;
+  --line: #e3e3de;
+  --line-strong: #cbcbc4;
+  --ink: #1d1d1b;
+  --muted: #6d6d66;
+  --faint: #9a9a92;
+  --focus: #2563c9;
+  --focus-soft: #eaf1fc;
+  --ok: #1f7a3a;
+  --ok-soft: #e8f4ec;
+  --warn: #8a5300;
+  --warn-soft: #fdf3e0;
+  --err: #b3261e;
+  --err-soft: #fbeceb;
+
+  /* Scratch 風の作業エリアと、文字・部品の色（ダークで上書き） */
+  --ws: #f9f9f9;
+  --label: #575e75;
+  --primary-bg: #1d1d1b;
+  --primary-ink: #ffffff;
+  --primary-hover: #3a3a37;
+  --seg-bg: #e9e9e5;
+  --opt-bg: #fbf6e3;
+  --opt-line: #ebe0b6;
+  --slot-ink: rgba(0, 0, 0, 0.22);
+  --slot-ink-hover: rgba(0, 0, 0, 0.5);
+  --slot-root-line: #c9c9c9;
+  --slot-root-bg: rgba(255, 255, 255, 0.7);
+  --editor-bg: #ffffff;
+  --code-ink: #1f2328;
+  --bubble-bg: #ffffff;
+  --bubble-ink: #575e75;
+  --bubble-line: rgba(0, 0, 0, 0.15);
+  --bubble-warn-bg: #fff8e0;
+  --bubble-warn-ink: #6b4500;
+  --marker: rgba(0, 0, 0, 0.35);
+  --marker-fill: rgba(0, 0, 0, 0.12);
+  --scratch-bg: rgba(255, 255, 255, 0.5);
+  --scratch-bg-hint: rgba(255, 255, 255, 0.8);
+  --shadow: rgba(0, 0, 0, 0.14);
+
+  /* 日本語フォントを先に置く。英数字だけ SF などの欧文フォントになると、
+     数字が日本語より下に見える（楕円の中で約 1px ずれる）ため、同じフォントの英数字を使う */
+  --sans: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'Yu Gothic UI', Meiryo, -apple-system,
+    BlinkMacSystemFont, system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --topbar-h: 48px;
+  --nav-h: 52px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  overflow: hidden;
+}
+
+body.is-dragging,
+body.is-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.muted {
+  color: var(--muted);
+}
+.ok {
+  color: var(--ok);
+}
+.spacer {
+  flex: 1;
+}
+
+.mobile-only {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+   Buttons / controls
+   -------------------------------------------------------------------------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.btn:disabled {
+  opacity: 0.4;
+}
+.btn-primary {
+  background: var(--primary-bg);
+  border-color: var(--primary-bg);
+  color: var(--primary-ink);
+  font-weight: 600;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+.btn-quiet {
+  border-color: transparent;
+  background: transparent;
+}
+.btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.btn-icon {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+.topbar .btn:not(.btn-icon) {
+  height: 32px;
+}
+
+.link-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--focus);
+  font-size: 12px;
+  text-decoration: underline;
+}
+
+.ctl {
+  width: 100%;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--panel);
+  min-width: 0;
+}
+
+.seg {
+  display: flex;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--seg-bg);
+}
+.seg-item {
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.seg-item.active {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+/* --------------------------------------------------------------------------
+   App shell
+   -------------------------------------------------------------------------- */
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--topbar-h);
+  padding: 0 12px;
+  padding-left: max(12px, env(safe-area-inset-left));
+  padding-right: max(12px, env(safe-area-inset-right));
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.brand {
+  font-size: 15px;
+  font-weight: 700;
+  margin-right: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.topbar-group {
+  display: flex;
+  gap: 4px;
+}
+
+.workspace {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  /* ブロック欄の幅はドラッグで変えられる（--pal-w を App が入れる）。未設定なら画面幅ごとの既定値 */
+  --pal-default: 280px;
+  --right-w: 400px;
+  grid-template-columns: var(--pal-w, var(--pal-default)) minmax(0, 1fr) var(--right-w);
+}
+
+@media (min-width: 1440px) {
+  .workspace {
+    --pal-default: 296px;
+    --right-w: 460px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .workspace {
+    --pal-default: 248px;
+    --right-w: 360px;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Palette（Scratch の「ブロックの棚」）
+   -------------------------------------------------------------------------- */
+.palette-pane {
+  position: relative;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--ws);
+  border-right: 1px solid var(--line);
+}
+
+.palette-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.palette-hint {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.palette-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* 幅が狭いときはカテゴリの列を隠す（画面幅ではなく、ブロック欄そのものの幅で判断） */
+@container (max-width: 250px) {
+  .palette-rail {
+    display: none;
+  }
+}
+
+/* ブロック欄の右端のつまみ（ドラッグで幅を変える・ダブルクリックで元に戻す） */
+.pal-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  z-index: 6;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+.pal-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 120ms;
+}
+.pal-resizer:hover::after,
+.pal-resizer:focus-visible::after,
+.pal-resizer.is-active::after {
+  background: var(--focus);
+}
+.pal-resizer:focus-visible {
+  outline: none;
+}
+body.is-resizing,
+body.is-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.palette-rail {
+  flex: none;
+  width: 60px;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.rail-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 2px;
+  border: none;
+  background: none;
+  font-size: 11px;
+  color: var(--label);
+  white-space: nowrap;
+}
+.rail-item:hover {
+  color: var(--ink);
+}
+.rail-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid;
+}
+.rail-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.palette-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 6px 12px 48px;
+}
+
+.palette-sec {
+  padding-top: 10px;
+}
+
+.palette-sec-title {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--label);
+}
+
+.pal-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  margin-bottom: 14px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: grab;
+  user-select: none;
+  text-align: left;
+}
+.pal-item:active {
+  cursor: grabbing;
+}
+.pal-item .blk.is-preview *,
+.pal-item .rp,
+.pal-item .rp * {
+  pointer-events: none;
+}
+.pal-reporter {
+  margin-bottom: 10px;
+}
+.pal-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+.pal-make-btn {
+  margin-bottom: 12px;
+  font-weight: 600;
+}
+.pal-make-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.pal-sub-title {
+  margin: 10px 0 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--label);
+}
+
+/* --------------------------------------------------------------------------
+   Canvas（作業エリア）
+   -------------------------------------------------------------------------- */
+.canvas-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ws);
+}
+
+.opt-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 6px 12px;
+  background: var(--opt-bg);
+  border-bottom: 1px solid var(--opt-line);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.opt-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.canvas-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.canvas-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  /* ブラウザのピンチ拡大は止めて、作業エリアだけ拡大縮小する（Workspace.vue） */
+  touch-action: pan-x pan-y;
+}
+.canvas-scroll.is-panning,
+body.is-panning,
+body.is-panning * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+/* 拡大後の大きさを持つ箱（スクロール範囲用）。中身は左上を基準に scale する */
+.canvas-sizer {
+  position: relative;
+}
+.canvas-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: max-content;
+  padding: 24px 28px 160px;
+  transform-origin: 0 0;
+}
+
+/* 右下の 拡大・縮小（Scratch と同じ位置） */
+.zoom-ctl {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--label);
+  box-shadow: 0 2px 6px var(--shadow);
+}
+.zoom-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.zoom-btn:disabled {
+  opacity: 0.4;
+}
+.zoom-reset {
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------------------
+   Statement stacks
+   -------------------------------------------------------------------------- */
+.stmt-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.drop-gap {
+  width: 100%;
+  max-width: 360px;
+  height: 8px;
+  margin: -4px 0;
+  position: relative;
+  z-index: 3;
+}
+
+/* 空の口：Scratch では何もない隙間。押すと追加できるよう、口の真ん中に薄い「＋」だけ出す */
+.slot-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 19.5px; /* 空の口 24 × 0.8125 */
+  min-width: 64px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--slot-ink);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.slot-empty .slot-plus {
+  font-size: 14px;
+  line-height: 1;
+}
+.slot-empty:hover {
+  color: var(--slot-ink-hover);
+  background: var(--marker-fill);
+}
+.slot-empty:not(.is-root):hover::after {
+  content: '追加';
+  font-size: 11px;
+  font-weight: 600;
+}
+.slot-empty.is-root {
+  justify-content: flex-start;
+  width: auto;
+  height: 40px;
+  margin-top: 10px;
+  padding: 0 14px;
+  border: 2px dashed var(--slot-root-line);
+  border-radius: 6px;
+  background: var(--slot-root-bg);
+  color: var(--label);
+  font-weight: 500;
+}
+.slot-empty.is-hat-add {
+  margin-top: 22px;
+  height: 36px;
+  font-size: 12.5px;
+}
+.script-sub {
+  margin-top: 28px;
+}
+.slot-empty.is-target {
+  color: var(--focus);
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+/* --------------------------------------------------------------------------
+   Blocks（形は SVG。src/core/shapes.ts が Scratch と同じパスを描く）
+   -------------------------------------------------------------------------- */
+.blk,
+.hat {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: max-content;
+  color: #fff;
+}
+.hat {
+  min-width: 120px;
+  cursor: grab;
+  touch-action: none;
+}
+
+/* スクリプト（帽子＋その下）。帽子をつかむと、このまとまりだけが動く。周り（作業エリア・仮置き）は動かない */
+.script {
+  position: relative;
+  width: max-content;
+}
+.script.is-moving {
+  z-index: 10;
+  filter: drop-shadow(0 10px 14px rgba(0, 0, 0, 0.28));
+}
+.script.is-moving .hat {
+  cursor: grabbing;
+}
+
+.blk-shape {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: -1;
+  overflow: visible;
+  pointer-events: none;
+}
+.blk-shape path {
+  fill: var(--c1);
+  stroke: var(--c3);
+  stroke-width: 1px;
+}
+
+.blk-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  min-height: 39px; /* 48 × 0.8125 */
+  /* 上下の余白は凹みの深さ（8 × 0.8125）と同じ。これより小さいと、背の高い値ブロックが凹みに食い込む（Scratch と同じ寸法） */
+  padding: 6.5px 8px 6.5px 9px;
+  white-space: nowrap;
+  cursor: grab;
+}
+.blk.is-preview .blk-row,
+.hat .blk-row {
+  cursor: inherit;
+}
+
+.c-mouth {
+  align-self: stretch; /* 空の口の「＋」を腕の幅の中で真ん中に置くため */
+  margin-left: 13px; /* 背骨 16 × 0.8125 */
+  min-height: 19.5px; /* 空の口 24 × 0.8125 */
+}
+
+/* スマホ：ブロックの上で触ったらすぐドラッグ（何もない所ならスクロール）。Scratch のタブレットと同じ */
+.canvas-scroll .blk-row,
+.canvas-scroll .c-foot,
+.canvas-scroll .rp.is-round,
+.canvas-scroll .rp.is-hex {
+  touch-action: none;
+}
+.c-foot {
+  align-self: stretch;
+  height: 19.5px; /* 下腕 24 × 0.8125 */
+  cursor: grab;
+}
+
+.blk.flash {
+  animation: blk-flash 700ms ease-out;
+}
+@keyframes blk-flash {
+  0% {
+    filter: brightness(1.3);
+  }
+  100% {
+    filter: brightness(1);
+  }
+}
+.blk.is-drag-src,
+.rp.is-drag-src {
+  opacity: 0.35;
+}
+.is-lifted {
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.3));
+}
+
+/* 文字 */
+.w {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+.w-quote {
+  font-weight: 500;
+}
+.w-dim {
+  opacity: 0.75;
+}
+
+/* プルダウン（Scratch の「all ▼」）。地色より少し濃く、縁取りあり。
+   押すと OS 標準ではなく、ブロックの色のメニューがその場に開く（DropDown.vue） */
+.dd {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 26px;
+  border: 1px solid var(--c3);
+  border-radius: 4px;
+  background-color: var(--c2);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.dd-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 22px 0 9px;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.dd-btn:disabled {
+  cursor: inherit;
+}
+.dd-btn:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+.dd-label {
+  line-height: 1;
+}
+.dd.is-open {
+  filter: brightness(0.92);
+}
+.dd-round,
+.rp > .dd:not(.dd-op) {
+  border-radius: 13px;
+  background-color: var(--c3);
+}
+.rp > .dd:not(.dd-op) {
+  height: 22px;
+  font-size: 12.5px;
+}
+.dd-hat {
+  height: 26px;
+  border-color: transparent;
+  background-color: transparent;
+  border-radius: 6px;
+}
+.dd-hat .dd-btn {
+  padding: 0 21px 0 4px;
+}
+.dd-hat:hover,
+.dd-hat.is-open {
+  background-color: rgba(0, 0, 0, 0.12);
+  filter: none;
+}
+.dd-op {
+  height: 22px;
+  border-color: transparent;
+  background-color: transparent;
+  background-position: right 2px center;
+  background-size: 8px 5px;
+  font-size: 14px;
+}
+.dd-op .dd-btn {
+  padding: 0 13px 0 4px;
+}
+.dd-op:hover,
+.dd-op.is-open {
+  background-color: rgba(0, 0, 0, 0.12);
+  filter: none;
+}
+
+/* 画面のフォーム用（テストの入力・お店の設定） */
+.dd-ui {
+  display: flex;
+  width: 100%;
+  height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background-color: var(--panel);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a8a84' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  color: var(--ink);
+  font-weight: 500;
+}
+.dd-ui .dd-btn {
+  width: 100%;
+  padding: 0 26px 0 9px;
+}
+.dd-ui .dd-btn:focus-visible {
+  outline: 2px solid var(--focus);
+}
+.dd-ui.dd-fit {
+  width: auto;
+  min-width: 120px;
+}
+.dd-ui.dd-sm {
+  width: auto;
+  height: 28px;
+  font-size: 12px;
+}
+.dd-ui.is-open {
+  filter: none;
+  border-color: var(--focus);
+}
+
+/* 開いたメニュー */
+.float-panel.dd-menu {
+  border-radius: 6px;
+}
+.float-panel.dd-menu .float-body {
+  padding: 4px;
+}
+.float-panel.dd-menu.is-block {
+  border: 1px solid var(--dd-c3);
+  background: var(--dd-c1);
+  color: #fff;
+}
+.dd-opt {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 7px 12px 7px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dd-opt:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.dd-opt.is-active {
+  background: var(--hover);
+}
+.dd-menu.is-block .dd-opt.is-active {
+  background: rgba(0, 0, 0, 0.16);
+}
+.dd-check {
+  flex: none;
+  width: 14px;
+  text-align: center;
+}
+.dd-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--line);
+}
+.dd-menu.is-block .dd-sep {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* 白い楕円の入力（数・文字） */
+.lit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--c3, rgba(0, 0, 0, 0.15));
+  border-radius: 13px;
+  background: #fff;
+  color: #575e75;
+  font-size: 13px;
+  font-weight: 500;
+}
+input.lit {
+  outline: none;
+}
+.lit-input {
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #575e75;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+  outline: none;
+}
+.lit-input:disabled {
+  color: #575e75;
+  -webkit-text-fill-color: #575e75;
+  opacity: 1;
+}
+.lit-input.mono,
+.lit.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+}
+.lit-inline {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  text-align: center;
+}
+.lit-ro {
+  height: 22px;
+}
+.lit:focus-within,
+input.lit:focus {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9), 0 0 0 4px rgba(0, 0, 0, 0.15);
+}
+
+.blk-check input {
+  accent-color: var(--c3);
+}
+.blk-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.blk-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--c3);
+  border-radius: 12px;
+  background: var(--c2);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.blk-btn:hover {
+  filter: brightness(0.95);
+}
+.blk-btn-icon {
+  width: 24px;
+  padding: 0;
+}
+
+.blk-warn {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid #c79100;
+  border-radius: 50%;
+  background: #ffd84d;
+  color: #5c3d00;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.blk-details {
+  border-top: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+/* 吹き出し（Scratch の「クリックで値を見る」） */
+.bubble {
+  position: absolute;
+  left: 4px;
+  bottom: calc(100% + 12px);
+  z-index: 60;
+  max-width: 420px;
+  padding: 7px 12px;
+  border: 1px solid var(--bubble-line);
+  border-radius: 14px;
+  background: var(--bubble-bg);
+  color: var(--bubble-ink);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: normal;
+  box-shadow: 0 2px 8px var(--shadow);
+  cursor: default;
+}
+.bubble::after {
+  content: '';
+  position: absolute;
+  left: 18px;
+  bottom: -7px;
+  width: 12px;
+  height: 12px;
+  background: inherit;
+  border-right: 1px solid var(--bubble-line);
+  border-bottom: 1px solid var(--bubble-line);
+  transform: rotate(45deg);
+}
+.bubble.is-warn {
+  background: var(--bubble-warn-bg);
+  color: var(--bubble-warn-ink);
+}
+
+/* コメント（右に付箋） */
+.blk-note {
+  position: absolute;
+  top: 4px;
+  z-index: 5;
+  width: 200px;
+  padding: 4px;
+  border: 1px solid #e0cd6a;
+  border-radius: 4px;
+  background: #fef49c;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+.blk-note-input {
+  display: block;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: #575e75;
+  font-size: 12px;
+  resize: vertical;
+  outline: none;
+}
+
+/* --------------------------------------------------------------------------
+   値ブロック（レポーター）：丸 = 数や文字、六角形 = はい/いいえ
+   -------------------------------------------------------------------------- */
+.rp {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-height: 26px;
+  white-space: nowrap;
+  color: #fff;
+}
+.rp-shape {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.rp-shape path {
+  fill: var(--c1);
+  stroke: var(--c3);
+  stroke-width: 1px;
+}
+
+.rp.is-round {
+  padding: 2px 8px;
+  border: 1px solid var(--c3);
+  border-radius: 999px;
+  background: var(--c1);
+  cursor: grab;
+}
+.rp.is-hex {
+  padding: 2px 14px;
+  cursor: grab;
+}
+.rp.is-readonly {
+  cursor: inherit;
+}
+.rp-t {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+.rp-caret {
+  margin-left: 3px;
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.rp.is-lit {
+  justify-content: center;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--c3, rgba(0, 0, 0, 0.15));
+  border-radius: 13px;
+  background: #fff;
+  color: #575e75;
+}
+.lit-text {
+  font-size: 13px;
+  font-weight: 500;
+}
+.lit-more {
+  position: absolute;
+  right: -10px;
+  top: -10px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  border-radius: 50%;
+  background: #fff;
+  color: #575e75;
+  font-size: 11px;
+  line-height: 1;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+  z-index: 2;
+}
+
+/* 空の六角形の穴（親ブロックの濃い色） */
+.rp.is-hole {
+  width: 44px;
+  height: 26px;
+}
+.rp.is-hole .rp-shape path {
+  fill: var(--hole, rgba(0, 0, 0, 0.2));
+  stroke: none;
+}
+.hole-hit {
+  position: absolute;
+  inset: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.var-input {
+  height: 20px;
+  padding: 0 2px;
+  border: none;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.7);
+  background: transparent;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  outline: none;
+}
+
+.arrows {
+  display: inline-flex;
+  gap: 1px;
+}
+.arrow {
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+}
+.arrow:disabled {
+  opacity: 0.4;
+}
+.arrow:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.12);
+  border-radius: 3px;
+}
+
+/* --------------------------------------------------------------------------
+   Floating menus / sheets
+   -------------------------------------------------------------------------- */
+.float-panel {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  box-shadow: 0 10px 28px var(--shadow);
+  overflow: hidden;
+}
+.float-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px;
+  overscroll-behavior: contain;
+}
+
+.sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  background: rgba(0, 0, 0, 0.32);
+}
+.float-panel.is-sheet {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: 78dvh;
+  border-radius: 12px 12px 0 0;
+  border: none;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.sheet-title {
+  font-weight: 700;
+}
+
+.menu-group + .menu-group {
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding-top: 2px;
+}
+.menu-label {
+  padding: 6px 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.menu-item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  text-align: left;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.menu-item:hover:not(:disabled) {
+  background: var(--hover);
+}
+.menu-item:disabled {
+  opacity: 0.4;
+}
+.menu-item.is-danger {
+  color: var(--err);
+}
+.menu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--line);
+}
+.is-sheet .menu-item {
+  padding: 12px 14px;
+  font-size: 15px;
+}
+
+.picker-head {
+  padding: 6px 6px 2px;
+}
+.picker-sec {
+  padding: 6px 8px 0;
+}
+.picker-sec .pal-item {
+  cursor: pointer;
+  margin-bottom: 12px;
+}
+
+/* 値の選択肢（Scratch の値ブロックと同じ形と色） */
+.menu-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 8px 8px;
+}
+.mini {
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid var(--c3, rgba(0, 0, 0, 0.15));
+  border-radius: 13px;
+  background: var(--c1, #fff);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.mini:hover {
+  filter: brightness(1.06);
+}
+.mini.is-lit {
+  background: #fff;
+  color: #575e75;
+}
+.mini.is-hex {
+  padding: 0 17px;
+  border: none;
+  border-radius: 0;
+  clip-path: polygon(13px 0, calc(100% - 13px) 0, 100% 50%, calc(100% - 13px) 100%, 13px 100%, 0 50%);
+}
+.is-sheet .mini {
+  height: 34px;
+  font-size: 14px;
+  border-radius: 17px;
+}
+.menu-value {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.menu-value-label {
+  font-size: 11px;
+  color: var(--faint);
+}
+.menu-value-text {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+/* --------------------------------------------------------------------------
+   Scratchpad
+   -------------------------------------------------------------------------- */
+.scratch {
+  margin-top: 32px;
+  padding: 10px 12px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  background: var(--scratch-bg);
+  min-width: 320px;
+}
+.scratch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.scratch-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+.scratch-group {
+  opacity: 0.75;
+  margin-bottom: 10px;
+}
+.scratch.is-drop-hint {
+  border-color: var(--faint);
+  background: var(--scratch-bg-hint);
+}
+
+/* --------------------------------------------------------------------------
+   Right pane
+   -------------------------------------------------------------------------- */
+.right-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+
+.tabs {
+  display: flex;
+  flex: none;
+  height: 40px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 8px;
+  gap: 4px;
+}
+.tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tab.active {
+  color: var(--ink);
+  box-shadow: inset 0 -2px 0 var(--ink);
+}
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 700;
+}
+.tab-dot.is-err {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--err);
+}
+
+.pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pane-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 38px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.file-name {
+  font-weight: 600;
+}
+
+/* エディタ：折り返さない。長い行は横スクロール */
+.editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--editor-bg);
+}
+.editor-gutter,
+.editor-text {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 20px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+.editor-gutter {
+  flex: none;
+  min-width: 42px;
+  padding-left: 8px;
+  padding-right: 8px;
+  overflow: hidden;
+  text-align: right;
+  color: var(--faint);
+  background: var(--subtle);
+  border-right: 1px solid var(--line);
+  user-select: none;
+}
+.editor-gutter > div {
+  height: 20px;
+}
+.editor-gutter .is-warn {
+  color: var(--warn);
+  font-weight: 700;
+}
+.editor-gutter .is-err {
+  color: var(--panel);
+  background: var(--err);
+  border-radius: 3px;
+  font-weight: 700;
+}
+.editor-text {
+  flex: 1;
+  min-width: 0;
+  padding-left: 12px;
+  padding-right: 12px;
+  border: none;
+  outline: none;
+  resize: none;
+  white-space: pre;
+  overflow: auto;
+  overflow-wrap: normal;
+  tab-size: 2;
+  color: var(--code-ink);
+  background: transparent;
+}
+
+.code-foot {
+  flex: none;
+  max-height: 42%;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  background: var(--subtle);
+  padding: 6px 12px 10px;
+  font-size: 12.5px;
+}
+
+.problem {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 0;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  text-align: left;
+  font-size: 12.5px;
+}
+.problem.is-warn {
+  color: var(--warn);
+}
+.problem.is-err {
+  color: var(--err);
+}
+.problem-line {
+  flex: none;
+  width: 40px;
+  font-weight: 600;
+}
+.problem-msg {
+  min-width: 0;
+}
+
+.facts {
+  margin: 6px 0 0;
+}
+.fact {
+  display: flex;
+  gap: 10px;
+  padding: 3px 0;
+}
+.fact dt {
+  flex: none;
+  width: 104px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.fact dd {
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+.fuel {
+  white-space: nowrap;
+}
+
+/* テスト */
+.test-pane {
+  overflow: auto;
+  padding: 12px;
+  gap: 12px;
+}
+
+.test-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.field > span:first-child {
+  font-size: 12px;
+  color: var(--muted);
+}
+.ctl-unit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.ctl-unit .ctl {
+  text-align: right;
+}
+
+.test-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.test-actions .btn-primary {
+  min-width: 120px;
+}
+
+.banner {
+  padding: 8px 10px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.banner.is-ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.banner.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.banner.is-err {
+  background: var(--err-soft);
+  color: var(--err);
+}
+
+.chat-log {
+  flex: none;
+  height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: #1f1f1d;
+  color: #e9e9e4;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.chat-empty {
+  color: #8f8f88;
+}
+.chat-line.k-head {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px solid #3a3a37;
+  color: #77776f;
+  font-size: 11px;
+}
+.chat-line.k-head:first-child {
+  margin-top: 0;
+  border-top: none;
+  padding-top: 0;
+}
+.chat-line.k-horn {
+  color: #f2cf63;
+}
+.chat-line.k-payout {
+  color: #7fd8a4;
+}
+.chat-line.k-menu {
+  color: #8cc8ff;
+}
+.chat-line.k-offer {
+  color: #d6b2ff;
+}
+.chat-line.k-error {
+  color: #f4a19b;
+}
+.chat-line.k-system {
+  color: #9a9a92;
+}
+.chat-sub {
+  opacity: 0.7;
+}
+
+.hopper-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hopper-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--subtle);
+  font-size: 12px;
+}
+.hopper-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.hopper-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: none;
+}
+
+.state-tables {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.kv {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+.kv caption {
+  text-align: left;
+  font-weight: 600;
+  padding-bottom: 4px;
+  white-space: nowrap;
+}
+.kv th,
+.kv td {
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kv th {
+  font-weight: 500;
+  text-align: left;
+  color: var(--muted);
+  width: 60%;
+}
+.kv td {
+  text-align: right;
+}
+
+.checks-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+/* --------------------------------------------------------------------------
+   Drag ghost / drop marker / toast
+   -------------------------------------------------------------------------- */
+.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1100;
+  pointer-events: none;
+  opacity: 0.95;
+  filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.28));
+}
+.drag-ghost.is-trash {
+  opacity: 0.45;
+}
+.drag-ghost * {
+  pointer-events: none !important;
+}
+
+.drop-marker {
+  position: fixed;
+  z-index: 1099;
+  pointer-events: none;
+}
+.drop-marker.is-line {
+  height: 5px;
+  margin-top: -2.5px;
+  border-radius: 3px;
+  background: var(--marker);
+}
+.drop-marker.is-box {
+  border-radius: 5px;
+  background: var(--marker-fill);
+  outline: 2px dashed var(--marker);
+  outline-offset: -2px;
+}
+
+/* 値ブロックをはめられる穴を白く光らせる（Scratch と同じ） */
+.slot-glow {
+  position: fixed;
+  z-index: 1099;
+  pointer-events: none;
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px #fff, 0 0 10px 4px rgba(255, 255, 255, 0.95);
+}
+.slot-glow.is-hex {
+  border-radius: 8px;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 1200;
+  max-width: calc(100vw - 32px);
+  padding: 9px 14px;
+  border-radius: 6px;
+  background: var(--primary-bg);
+  color: var(--primary-ink);
+  font-size: 13px;
+  box-shadow: 0 6px 18px var(--shadow);
+}
+/* --------------------------------------------------------------------------
+   Modal
+   -------------------------------------------------------------------------- */
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.36);
+}
+.modal.modal-sm {
+  max-width: 360px;
+  height: auto;
+  border-radius: 8px;
+}
+.var-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+.modal {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 640px;
+  max-height: 88dvh;
+  background: var(--panel);
+  border-radius: 8px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.2);
+  overflow: hidden;
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  padding: 10px 10px 10px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.modal-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.form-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.form-label {
+  font-weight: 600;
+  font-size: 13px;
+}
+.form-help {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.form-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.form-row .ctl {
+  width: auto;
+}
+.form-row .grow {
+  flex: 1;
+  min-width: 140px;
+}
+.form-row .ctl-key {
+  width: 124px;
+}
+.form-row .ctl-num {
+  width: 92px;
+}
+.form-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+.form-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--primary-bg);
+}
+.tag-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tag-list.is-col {
+  flex-direction: column;
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 4px 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--subtle);
+  font-size: 12.5px;
+  min-width: 0;
+}
+.tag-tpl {
+  align-items: flex-start;
+}
+.tpl-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+}
+.tpl-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tpl-var {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.ctl-sm {
+  width: auto;
+  height: 28px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+.tag-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag-x {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  color: var(--muted);
+}
+.tag-x:hover {
+  background: var(--hover);
+  color: var(--err);
+}
+code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+/* --------------------------------------------------------------------------
+   Mobile（1 画面ずつ切り替え）
+   -------------------------------------------------------------------------- */
+@media (max-width: 860px) {
+  .mobile-only {
+    display: revert !important;
+  }
+  .desktop-only {
+    display: none !important;
+  }
+
+  .brand {
+    font-size: 14px;
+  }
+
+  .workspace {
+    display: block;
+    position: relative;
+  }
+  .workspace > * {
+    position: absolute;
+    inset: 0;
+  }
+  .palette-pane {
+    display: none;
+  }
+  .workspace[data-view='blocks'] .right-pane {
+    display: none;
+  }
+  .workspace[data-view='code'] .canvas-pane,
+  .workspace[data-view='test'] .canvas-pane {
+    display: none;
+  }
+  .right-pane {
+    border-left: none;
+  }
+  .right-pane .tabs {
+    display: none;
+  }
+
+  .canvas-stage {
+    padding: 16px 16px 120px;
+  }
+  /* スマホは右下に「＋ ブロック」があるので、拡大・縮小は左下へ */
+  .zoom-ctl {
+    right: auto;
+    left: 12px;
+    bottom: 16px;
+  }
+  .zoom-btn {
+    width: 38px;
+    height: 38px;
+  }
+
+
+  .fab {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    z-index: 20;
+    height: 44px;
+    padding: 0 18px;
+    border: none;
+    border-radius: 22px;
+    background: var(--primary-bg);
+    color: var(--primary-ink);
+    font-size: 14px;
+    font-weight: 600;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+  }
+
+  .bottom-nav {
+    display: flex !important;
+    flex: none;
+    height: calc(var(--nav-h) + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--panel);
+    border-top: 1px solid var(--line);
+  }
+  .bottom-nav button {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: none;
+    background: none;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .bottom-nav button.active {
+    color: var(--ink);
+    box-shadow: inset 0 2px 0 var(--ink);
+  }
+
+  .toast {
+    bottom: calc(var(--nav-h) + 16px + env(safe-area-inset-bottom));
+  }
+
+  .test-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .state-tables {
+    grid-template-columns: 1fr;
+  }
+  .chat-log {
+    height: 200px;
+  }
+
+  .modal-scrim {
+    padding: 0;
+    align-items: stretch;
+  }
+  .modal {
+    max-width: none;
+    max-height: none;
+    height: 100%;
+    border-radius: 0;
+  }
+
+  /* 入力は 16px 未満だと iOS がズームするのでフォームだけ上げる */
+  .ctl,
+  .editor-text {
+    font-size: 16px;
+  }
+  .editor-gutter {
+    font-size: 16px;
+    line-height: 24px;
+  }
+  .editor-gutter > div {
+    height: 24px;
+  }
+  .editor-text {
+    line-height: 24px;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   ダークモード（OS の設定に合わせる）。ブロックの色は Scratch と同じまま
+   -------------------------------------------------------------------------- */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #1b1c1f;
+    --panel: #232428;
+    --subtle: #2a2b30;
+    --hover: #33343a;
+    --line: #36373d;
+    --line-strong: #4a4b52;
+    --ink: #ececea;
+    --muted: #a5a59f;
+    --faint: #7d7d78;
+    --focus: #6ea6ff;
+    --focus-soft: #1d2c46;
+    --ok: #74d197;
+    --ok-soft: #1b3125;
+    --warn: #f0b862;
+    --warn-soft: #382c15;
+    --err: #ff8f86;
+    --err-soft: #3c1e1c;
+
+    --ws: #1e1f23;
+    --label: #b9bccb;
+    --primary-bg: #ececea;
+    --primary-ink: #161616;
+    --primary-hover: #d4d4d0;
+    --seg-bg: #18191c;
+    --opt-bg: #352e17;
+    --opt-line: #54481f;
+    --slot-ink: rgba(255, 255, 255, 0.3);
+    --slot-ink-hover: rgba(255, 255, 255, 0.65);
+    --slot-root-line: #4a4b52;
+    --slot-root-bg: rgba(255, 255, 255, 0.04);
+    --editor-bg: #1e1f23;
+    --code-ink: #e6e6e2;
+    --bubble-bg: #2d2e33;
+    --bubble-ink: #ececea;
+    --bubble-line: rgba(255, 255, 255, 0.16);
+    --bubble-warn-bg: #3a2e16;
+    --bubble-warn-ink: #f3c978;
+    --marker: rgba(255, 255, 255, 0.55);
+    --marker-fill: rgba(255, 255, 255, 0.1);
+    --scratch-bg: rgba(255, 255, 255, 0.03);
+    --scratch-bg-hint: rgba(255, 255, 255, 0.06);
+    --shadow: rgba(0, 0, 0, 0.5);
+  }
+
+  /* 実行ログは元から暗いので、少しだけ背景と差をつける */
+  .chat-log {
+    background: #141518;
+    border: 1px solid var(--line);
+  }
+  /* ブロック内の白い入力欄はそのまま。メニューの「入力」チップも同じ */
+  .mini.is-lit {
+    border-color: transparent;
+  }
+  .modal-scrim,
+  .sheet-scrim {
+    background: rgba(0, 0, 0, 0.55);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
