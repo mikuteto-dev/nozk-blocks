@@ -105,6 +105,11 @@ export const studioState = reactive({
   simDecreeItem: 'DIAMOND',
   simDecreeQty: 10,
   simDecreeReward: 1800,
+  simCalledFn: 'add-points',
+  simCallerId: 'sample-shop',
+  simCallerName: 'サンプル商店',
+  simCalledArgsJson: '{"n":12,"item":"DIAMOND","qty":2}',
+  simCalledWithCustomer: true,
   simHourMode: 'now' as 'now' | '21' | '12' | '1',
   simBusy: false,
   simBanner: null as { kind: 'ok' | 'warn' | 'err'; text: string } | null,
@@ -626,6 +631,9 @@ function mapProgramExprs(
       case 'is_null':
         cur = { ...cur, value: tx(cur.value, 'any') }
         break
+      case 'is_integer':
+        cur = { ...cur, value: tx(cur.value, 'any') }
+        break
       case 'binary': {
         const subAcc = cur.op === '&&' || cur.op === '||' ? 'bool' : ['+', '-', '*', '/', '%'].includes(cur.op) ? 'num' : 'any'
         cur = { ...cur, left: tx(cur.left, subAcc), right: tx(cur.right, subAcc) }
@@ -728,6 +736,17 @@ function mapProgramExprs(
             if (b.hidden) b.hidden = tx(b.hidden, 'bool')
           }
           break
+        case 'allay_call':
+          s.fn = tx(s.fn, 'text')
+          for (const a of s.argsEntries) a.value = tx(a.value, 'any')
+          if (s.customCustomer) s.customCustomer = tx(s.customCustomer, 'text')
+          break
+        case 'return_stmt':
+          if (s.value) s.value = tx(s.value, 'any')
+          break
+        case 'throw_error':
+          s.message = tx(s.message, 'text')
+          break
         case 'horn_send':
           for (const k of Object.keys(s.values)) s.values[k] = tx(s.values[k], 'any')
           break
@@ -807,6 +826,12 @@ export function renameVariable(oldName: string, rawNewName: string, kind: 'var' 
           ;(s as any).name = next
         } else if (kind === 'var' && s.kind === 'for_of' && s.itemVar.trim() === oldName) {
           s.itemVar = next
+        } else if (
+          kind === 'var' &&
+          (s.kind === 'allay_call' || s.kind === 'offer_create' || s.kind === 'menu_open' || s.kind === 'chest_raw_incr') &&
+          s.bindVar?.trim() === oldName
+        ) {
+          s.bindVar = next
         }
         for (const ch of getChildStmtLists(s)) renameStmts(ch.list)
       }
@@ -835,6 +860,13 @@ export function deleteVariable(targetName: string, kind: 'var' | 'list'): void {
         if (targetKinds.has(s.kind) && (s as any).name.trim() === targetName) {
           list.splice(i, 1)
           continue
+        }
+        if (
+          kind === 'var' &&
+          (s.kind === 'allay_call' || s.kind === 'offer_create' || s.kind === 'menu_open' || s.kind === 'chest_raw_incr') &&
+          s.bindVar?.trim() === targetName
+        ) {
+          delete s.bindVar
         }
         for (const ch of getChildStmtLists(s)) prune(ch.list)
       }
@@ -960,6 +992,18 @@ function currentSimInputBase(overrideEventType?: AllEventType): SimulatedPayment
     decreeItem: studioState.simDecreeItem,
     decreeQuantity: Math.max(1, Math.floor(Number(studioState.simDecreeQty) || 10)),
     decreeReward: Math.max(1, Math.floor(Number(studioState.simDecreeReward) || 1800)),
+    calledFn: studioState.simCalledFn || 'add-points',
+    callerId: studioState.simCallerId || 'sample-shop',
+    callerName: studioState.simCallerName || 'サンプル商店',
+    calledNoCustomer: !studioState.simCalledWithCustomer,
+    calledArgs: (() => {
+      try {
+        const parsed = JSON.parse(studioState.simCalledArgsJson)
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { n: 12 }
+      } catch {
+        return { n: 12 }
+      }
+    })(),
     createdIso,
   }
 }

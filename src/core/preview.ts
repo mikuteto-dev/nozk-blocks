@@ -96,6 +96,12 @@ export function evalExpr(e: ExprNode, c: PreviewContext): unknown {
         case 'charged_total': return ev?.charged_total
         case 'mandate_remaining': return ev?.remaining
         case 'mandate_reason': return ev?.reason
+        case 'called_fn': return ev?.fn
+        case 'caller_id': return ev?.caller?.id
+        case 'caller_name': return ev?.caller?.name
+        case 'origin_type': return ev?.origin?.type
+        case 'origin_by_customer': return ev?.origin?.by_customer
+        case 'called_args': return ev?.args
       }
       return undefined
     case 'form_field': {
@@ -103,6 +109,13 @@ export function evalExpr(e: ExprNode, c: PreviewContext): unknown {
       if (fVal === undefined) return undefined
       if (e.subfield && fVal && typeof fVal === 'object') return (fVal as any)[e.subfield]
       return fVal
+    }
+    case 'arg_field':
+      return ev?.args?.[e.key]
+    case 'is_integer': {
+      const v = evalExpr(e.value, c)
+      if (v === undefined) return undefined
+      return Number.isInteger(v)
     }
     case 'stamp_metric': {
       if (!c.stamp) return undefined
@@ -418,6 +431,7 @@ export function simulatePreviewVars(
           loopSignal = s.action
           return
         case 'return_stmt':
+        case 'throw_error':
           stopped = true
           return
         case 'safe_try':

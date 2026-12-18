@@ -64,6 +64,7 @@ interface ScopeCtx {
   inLoop?: boolean
   payoutCounter: { count: number }
   offerCounter: { count: number }
+  allayCounter: { count: number }
   stats: {
     naiveCalls: number
     actualCalls: number
@@ -259,6 +260,9 @@ function collectExprReads(expr: ExprNode, counts: Map<string, number>, unconditi
     case 'parse_int':
       collectExprReads(expr.text, counts, unconditionalOnly)
       break
+    case 'is_integer':
+      collectExprReads(expr.value, counts, unconditionalOnly)
+      break
     case 'list_filter':
       collectExprReads(expr.list, counts, unconditionalOnly)
       if (!unconditionalOnly) collectExprReads(expr.cond, counts, unconditionalOnly)
@@ -306,6 +310,12 @@ function getTopLevelExprsOfStmt(stmt: StmtNode): ExprNode[] {
         ...stmt.values.map((v) => v.value),
         ...stmt.buttons.flatMap((b) => [...(b.amount ? [b.amount] : []), ...(b.hidden ? [b.hidden] : [])]),
       ]
+    case 'allay_call':
+      return [
+        stmt.fn,
+        ...stmt.argsEntries.map((a) => a.value),
+        ...(stmt.passCustomer && stmt.customCustomer ? [stmt.customCustomer] : []),
+      ]
     case 'attr_incr':
       return [stmt.delta, ...(stmt.customCustomer ? [stmt.customCustomer] : [])]
     case 'attr_set':
@@ -318,6 +328,10 @@ function getTopLevelExprsOfStmt(stmt: StmtNode): ExprNode[] {
       return [stmt.cond]
     case 'log_stmt':
       return stmt.args
+    case 'return_stmt':
+      return stmt.value ? [stmt.value] : []
+    case 'throw_error':
+      return [stmt.message]
     case 'var_decl':
       return [stmt.init]
     case 'var_assign':
@@ -483,6 +497,9 @@ function countCustomerIdUses(program: BlockProgram): number {
       case 'parse_int':
         walkExpr(e.text)
         break
+      case 'is_integer':
+        walkExpr(e.value)
+        break
       case 'list_filter':
         walkExpr(e.list)
         walkExpr(e.cond)
@@ -517,6 +534,9 @@ function countCustomerIdUses(program: BlockProgram): number {
       case 'menu_open':
         if (!s.customTo) count++
         break
+      case 'allay_call':
+        if (s.passCustomer && !s.customCustomer) count++
+        break
       case 'record_incr':
       case 'record_set':
       case 'record_delete':
@@ -545,6 +565,7 @@ function exprDependsOnEvent(expr: ExprNode): boolean {
   switch (expr.kind) {
     case 'event_field':
     case 'form_field':
+    case 'arg_field':
     case 'record_get':
     case 'attr_get':
     case 'chest_raw_get':
@@ -573,6 +594,7 @@ function exprDependsOnEvent(expr: ExprNode): boolean {
     case 'in_range':
       return exprDependsOnEvent(expr.value) || exprDependsOnEvent(expr.min) || exprDependsOnEvent(expr.max)
     case 'is_null':
+    case 'is_integer':
       return exprDependsOnEvent(expr.value)
     case 'binary':
       return exprDependsOnEvent(expr.left) || exprDependsOnEvent(expr.right)
@@ -713,6 +735,12 @@ function emitEventField(field: ExprNode & { kind: 'event_field' }, ctx: ScopeCtx
     case 'charged_total': return `${ev}.charged_total`
     case 'mandate_remaining': return `${ev}.remaining`
     case 'mandate_reason': return `${ev}.reason`
+    case 'called_fn': return `${ev}.fn`
+    case 'caller_id': return `${ev}.caller.id`
+    case 'caller_name': return `${ev}.caller.name`
+    case 'origin_type': return `${ev}.origin.type`
+    case 'origin_by_customer': return `${ev}.origin.by_customer`
+    case 'called_args': return `${ev}.args`
   }
 }
 
@@ -737,6 +765,8 @@ function emitExpr(rawExpr: ExprNode, ctx: ScopeCtx, parentPrec = 0, wantNumeric 
       const base = fmtMemberAccess(`${ctx.ev}.fields`, expr.key || 'field')
       return expr.subfield ? `${base}.${expr.subfield}` : base
     }
+    case 'arg_field':
+      return fmtMemberAccess(`${ctx.ev}.args`, expr.key || 'n')
     case 'stamp_metric': {
       if (ctx.stampCtx) {
         const { varName, goal, inCompleteBranch } = ctx.stampCtx
@@ -930,6 +960,8 @@ function emitExpr(rawExpr: ExprNode, ctx: ScopeCtx, parentPrec = 0, wantNumeric 
       const txt = emitExpr(expr.text, ctx, 0)
       return expr.radix !== undefined ? `parseInt(${txt}, ${expr.radix})` : `parseInt(${txt})`
     }
+    case 'is_integer':
+      return `Number.isInteger(${emitExpr(expr.value, ctx, 0)})`
     case 'list_filter': {
       const tgt = emitExpr(expr.list, ctx, 7)
       const v = sanitizeVarBase(expr.itemVar || 'x', 'x')
@@ -1351,6 +1383,53 @@ function emitStmtList(list: StmtNode[], indent: number, ctx: ScopeCtx, buf: Line
         break
       }
 
+      case 'allay_call': {
+        ctx.stats.naiveCalls++
+        ctx.stats.actualCalls++
+        ctx.blockBadges[stmt.id] = { costLabel: '石炭 1' }
+        ctx.allayCounter.count++
+        const seq = ctx.allayCounter.count
+        const suffix = stmt.keySuffix?.trim() || (seq > 1 ? String(seq) : '')
+        const keyCode = suffix ? `${ctx.ev}.id + ${JSON.stringify(`:${suffix}`)}` : `${ctx.ev}.id`
+        const props: string[] = [`fn: ${emitExpr(stmt.fn, ctx, 0)}`]
+        if (stmt.argsEntries.length > 0) {
+          const aEntries = stmt.argsEntries
+            .map((a) => `${fmtObjKey(a.key || 'arg')}: ${emitExpr(a.value, ctx, 0)}`)
+            .join(', ')
+          props.push(`args: { ${aEntries} }`)
+        }
+        if (stmt.passCustomer) {
+          const cust = stmt.customCustomer ? emitExpr(stmt.customCustomer, ctx, 0) : ctx.cidExpr
+          props.push(`customer: ${cust}`)
+        }
+        props.push(`key: ${keyCode}`)
+        const callCode = `await nozk.allay.call({ ${props.join(', ')} })`
+        if (stmt.skipOnFail) {
+          const vErr = allocVar(ctx.usedVars, 'e')
+          if (stmt.bindVar) {
+            const v = sanitizeVarBase(stmt.bindVar)
+            ctx.usedVars.add(v)
+            pushLine(buf, indent, `let ${v} = null`, stmt.id)
+            pushLine(buf, indent, 'try {', stmt.id)
+            pushLine(buf, indent + 1, `${v} = ${callCode}`, stmt.id)
+          } else {
+            pushLine(buf, indent, 'try {', stmt.id)
+            pushLine(buf, indent + 1, callCode, stmt.id)
+          }
+          pushLine(buf, indent, `} catch (${vErr}) {`, stmt.id)
+          pushLine(buf, indent + 1, `if (${vErr}.code === "fuel_empty" || ${vErr}.code === "unavailable") throw ${vErr}`, stmt.id)
+          pushLine(buf, indent + 1, `console.log("allay skipped:", ${vErr}.code, ${vErr}.message)`, stmt.id)
+          pushLine(buf, indent, '}', stmt.id)
+        } else if (stmt.bindVar) {
+          const v = sanitizeVarBase(stmt.bindVar)
+          ctx.usedVars.add(v)
+          pushLine(buf, indent, `const ${v} = ${callCode}`, stmt.id)
+        } else {
+          pushLine(buf, indent, callCode, stmt.id)
+        }
+        break
+      }
+
       case 'attr_incr': {
         ctx.stats.naiveCalls++
         ctx.stats.actualCalls++
@@ -1502,7 +1581,16 @@ function emitStmtList(list: StmtNode[], indent: number, ctx: ScopeCtx, buf: Line
       }
 
       case 'return_stmt':
-        pushLine(buf, indent, 'return', stmt.id)
+        pushLine(
+          buf,
+          indent,
+          stmt.value ? `return ${emitExpr(stmt.value, ctx, 0)}` : 'return',
+          stmt.id,
+        )
+        break
+
+      case 'throw_error':
+        pushLine(buf, indent, `throw new Error(${emitExpr(stmt.message, ctx, 0)})`, stmt.id)
         break
 
       case 'loop_ctrl':
@@ -1700,7 +1788,7 @@ export function compileProgram(program: BlockProgram, env: CompileEnv = {}): Com
       if (s.kind === 'list_decl') usedVars.add(sanitizeVarBase(s.name, 'list'))
       if (s.kind === 'for_of') usedVars.add(sanitizeVarBase(s.itemVar || 'item', 'item'))
       if (s.kind === 'var_assign' || s.kind === 'var_change') mutatedUserVars.add(sanitizeVarBase(s.name))
-      if ((s.kind === 'chest_raw_incr' || s.kind === 'menu_open' || s.kind === 'offer_create') && s.bindVar) {
+      if ((s.kind === 'chest_raw_incr' || s.kind === 'menu_open' || s.kind === 'offer_create' || s.kind === 'allay_call') && s.bindVar) {
         usedVars.add(sanitizeVarBase(s.bindVar))
       }
       if (s.kind === 'try_catch_raw') usedVars.add(sanitizeVarBase(s.errVar || 'e', 'e'))
@@ -1710,9 +1798,10 @@ export function compileProgram(program: BlockProgram, env: CompileEnv = {}): Com
   for (const root of getActiveStmtRoots(program)) harvestUserVars(root)
 
   const singleHandlerOnly = program.body.length === 0 && handlers.length === 1
-  const mainHasCustomer = TRIGGERS[trigger].hasCustomer || singleHandlerOnly
-  const cidUses = mainHasCustomer ? countCustomerIdUses(program) : 0
-  const hoistCid = mainHasCustomer && cidUses >= 2 && !usedVars.has('customerId')
+  // corp.called では event.customer が null になり得るため、先頭で event.customer.id を無条件参照しない
+  const canHoistMainCustomer = (TRIGGERS[trigger].hasCustomer && trigger !== 'corp.called') || singleHandlerOnly
+  const cidUses = canHoistMainCustomer ? countCustomerIdUses(program) : 0
+  const hoistCid = canHoistMainCustomer && cidUses >= 2 && !usedVars.has('customerId')
   const cidExpr = hoistCid ? allocVar(usedVars, 'customerId') : `${ev}.customer.id`
 
   const buf: LineBuffer = { lines: [], lineToBlocks: {} }
@@ -1737,6 +1826,7 @@ export function compileProgram(program: BlockProgram, env: CompileEnv = {}): Com
     mutatedUserVars,
     payoutCounter: { count: 0 },
     offerCounter: { count: 0 },
+    allayCounter: { count: 0 },
     stats: {
       naiveCalls: 0,
       actualCalls: 0,

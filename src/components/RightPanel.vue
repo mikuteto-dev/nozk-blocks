@@ -78,6 +78,7 @@ const SERVICE_JA: Record<string, string> = {
   offers: '定期引き落とし',
   horn: '全体放送',
   menus: 'メニュー表示',
+  allay: '法人間呼び出し',
 }
 const usedServiceLabels = computed(() =>
   studioState.compiled.requiredServices.map((id) => `${SERVICE_JA[id] ?? ''}（${SERVICES[id]?.label ?? id}）`),
@@ -132,6 +133,8 @@ const primaryActionLabel = computed(() => {
       return '出品イベントを送る'
     case 'decree.issued':
       return '布告イベントを送る'
+    case 'corp.called':
+      return '呼び出しを送る'
     default:
       return '支払う'
   }
@@ -412,6 +415,32 @@ const HOUR_OPTS = [
         <label class="field">
           <span>エンチャント（任意）</span>
           <input v-model="studioState.simAuctionEnchant" type="text" class="ctl mono" placeholder="mending 1" />
+        </label>
+      </div>
+
+      <!-- 他法人からの呼び出し (Allay) -->
+      <div v-else-if="activeTrigger === 'corp.called'" class="test-form">
+        <label class="field">
+          <span>公開関数名</span>
+          <input v-model="studioState.simCalledFn" type="text" class="ctl mono" placeholder="add-points" />
+        </label>
+        <label class="field">
+          <span>呼び出し元の識別名</span>
+          <input v-model="studioState.simCallerId" type="text" class="ctl mono" placeholder="sample-shop" />
+        </label>
+        <label class="field">
+          <span>お客さん</span>
+          <DropDown
+            variant="ui"
+            title="お客さん"
+            :value="studioState.simCalledWithCustomer ? studioState.simCustomerId : '__none__'"
+            :options="[...CUSTOMER_OPTS, { value: '__none__', label: '指定なし (null)' }]"
+            @change="(v) => { if (v === '__none__') studioState.simCalledWithCustomer = false; else { studioState.simCalledWithCustomer = true; studioState.simCustomerId = v } }"
+          />
+        </label>
+        <label class="field">
+          <span>引数 JSON (event.args)</span>
+          <input v-model="studioState.simCalledArgsJson" type="text" class="ctl mono" placeholder='{"n":12}' />
         </label>
       </div>
 

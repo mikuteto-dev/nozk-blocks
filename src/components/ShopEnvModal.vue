@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import {
+  ALLAY_CORP_HANDLE_RE,
+  ALLAY_FN_NAME_RE,
   HORN_CHOICE_KEYS,
   HORN_ITEMS,
   HORN_KEY_RE,
@@ -36,6 +38,10 @@ const newAttrOpts = ref('ブロンズ,シルバー,ゴールド')
 
 const newHornKey = ref('')
 const newHornText = ref('')
+
+const newAllayFn = ref('')
+const newAllayRes = ref('{"ok":true}')
+const newAllayFee = ref(0)
 
 const ATTR_TYPE_LABEL: Record<string, string> = { num: '数', choice: '選択肢', bool: 'はい/いいえ', date: '日付' }
 const ATTR_TYPE_OPTS = Object.entries(ATTR_TYPE_LABEL).map(([value, label]) => ({ value, label }))
@@ -133,6 +139,27 @@ function addAttr() {
   newAttrName.value = ''
 }
 
+function addAllayEndpoint() {
+  const fn = newAllayFn.value.trim()
+  const parts = fn.split('/')
+  if (parts.length !== 2 || !ALLAY_CORP_HANDLE_RE.test(parts[0]) || !ALLAY_FN_NAME_RE.test(parts[1])) {
+    showToast('呼び出し名は「識別名/公開関数名」（半角英小文字・数字・-）で入力してください')
+    return
+  }
+  if (studioState.shopEnv.allayEndpoints.some((e) => e.fn === fn)) {
+    showToast('同じ呼び出し名の公開関数があります')
+    return
+  }
+  studioState.shopEnv.allayEndpoints.push({
+    fn,
+    fee: Math.max(0, Math.floor(Number(newAllayFee.value) || 0)),
+    byCustomerOnly: false,
+    all: true,
+    resultJson: newAllayRes.value.trim() || 'null',
+  })
+  newAllayFn.value = ''
+}
+
 function addHornTemplate() {
   const key = newHornKey.value.trim().toLowerCase()
   const text = newHornText.value.trim()
@@ -160,8 +187,11 @@ function addHornTemplate() {
 
       <div class="modal-body">
         <section class="form-sec">
-          <label class="form-label" for="corp-name">法人名（テストの表示用）</label>
-          <input id="corp-name" v-model="studioState.shopEnv.corpName" type="text" class="ctl" />
+          <label class="form-label" for="corp-name">法人名・識別名（テスト用）</label>
+          <div class="form-row">
+            <input id="corp-name" v-model="studioState.shopEnv.corpName" type="text" class="ctl grow" placeholder="法人名" />
+            <input v-model="studioState.shopEnv.corpHandle" type="text" class="ctl ctl-key mono" placeholder="識別名 (nozk-shop)" />
+          </div>
         </section>
 
         <section class="form-sec">
@@ -260,6 +290,28 @@ function addHornTemplate() {
             <input v-model="newFormName" type="text" class="ctl ctl-key" placeholder="フォーム名" />
             <input v-model="newFormFields" type="text" class="ctl grow" placeholder="項目 (key:名:text|num|player)" />
             <button type="button" class="btn" @click="addForm">追加</button>
+          </div>
+        </section>
+
+        <section class="form-sec">
+          <div class="form-label">他法人の公開関数（Allay 呼び出しテスト用）</div>
+          <ul class="tag-list">
+            <li v-for="(ep, idx) in studioState.shopEnv.allayEndpoints" :key="ep.fn" class="tag">
+              <span><code class="mono">{{ ep.fn }}</code> <span class="muted">→ {{ ep.resultJson }}{{ ep.fee > 0 ? ` (${ep.fee}G)` : '' }}</span></span>
+              <button
+                v-if="studioState.shopEnv.allayEndpoints.length > 1"
+                type="button"
+                class="tag-x"
+                :aria-label="`${ep.fn} を削除`"
+                @click="studioState.shopEnv.allayEndpoints.splice(idx, 1)"
+              >×</button>
+            </li>
+          </ul>
+          <div class="form-row">
+            <input v-model="newAllayFn" type="text" class="ctl grow mono" placeholder="sample-mall/add-points" />
+            <input v-model="newAllayRes" type="text" class="ctl ctl-key mono" placeholder="戻り値JSON (120)" />
+            <input v-model.number="newAllayFee" type="number" min="0" class="ctl ctl-num num" placeholder="料金G" />
+            <button type="button" class="btn" @click="addAllayEndpoint">追加</button>
           </div>
         </section>
 

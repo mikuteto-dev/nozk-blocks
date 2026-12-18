@@ -209,6 +209,9 @@ input[type='number'] {
   font-size: 12px;
   text-decoration: underline;
 }
+.link-btn.is-danger {
+  color: var(--err);
+}
 
 .ctl {
   width: 100%;
@@ -1088,27 +1091,49 @@ input.lit:focus {
   color: var(--bubble-warn-ink);
 }
 
-/* コメント（右に付箋） */
-.blk-note {
-  position: absolute;
-  top: 4px;
-  z-index: 5;
-  width: 200px;
-  padding: 4px;
-  border: 1px solid #e0cd6a;
-  border-radius: 4px;
+/* コメント（ブロック内バッジ＋クリックで開くポップオーバー。常時浮かせないため他ブロックと重ならない） */
+.blk-comment-btn {
+  flex: none;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+  border-radius: 10px;
   background: #fef49c;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  color: #5c4b00;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.blk-comment-btn:hover {
+  filter: brightness(0.96);
+}
+.blk-note-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
 }
 .blk-note-input {
   display: block;
   width: 100%;
-  border: none;
-  background: transparent;
-  color: #575e75;
-  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.45;
   resize: vertical;
   outline: none;
+}
+.blk-note-input:focus {
+  border-color: var(--focus);
+  background: var(--panel);
+}
+.blk-note-foot {
+  display: flex;
+  justify-content: flex-end;
 }
 
 /* --------------------------------------------------------------------------

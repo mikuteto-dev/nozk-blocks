@@ -77,6 +77,13 @@ export type EventFieldKind =
   | 'charged_total'
   | 'mandate_remaining'
   | 'mandate_reason'
+  // Allay（corp.called）
+  | 'called_fn'
+  | 'caller_id'
+  | 'caller_name'
+  | 'origin_type'
+  | 'origin_by_customer'
+  | 'called_args'
 
 export type BinaryOperator =
   | '+'
@@ -104,6 +111,7 @@ export type ExprNode =
   | { kind: 'null_lit' }
   | { kind: 'event_field'; field: EventFieldKind }
   | { kind: 'form_field'; key: string; subfield?: 'id' | 'name' }
+  | { kind: 'arg_field'; key: string }
   | { kind: 'stamp_metric'; metric: 'current' | 'remaining' }
   | { kind: 'record_get'; scope: RecordScope; name: string; fallback?: ExprNode }
   | { kind: 'attr_get'; attr: string; fallback?: ExprNode; customCustomer?: ExprNode }
@@ -138,6 +146,7 @@ export type ExprNode =
   | { kind: 'str_slice'; target: ExprNode; start: ExprNode; end?: ExprNode }
   | { kind: 'str_split'; target: ExprNode; sep: ExprNode }
   | { kind: 'parse_int'; text: ExprNode; radix?: number }
+  | { kind: 'is_integer'; value: ExprNode }
   | { kind: 'raw_js_expr'; code: string }
 
 export interface ElseIfBranch {
@@ -258,6 +267,18 @@ export type StmtNode =
     }
   | {
       id: string
+      kind: 'allay_call'
+      fn: ExprNode
+      argsEntries: Array<{ key: string; value: ExprNode }>
+      passCustomer: boolean
+      customCustomer?: ExprNode
+      keySuffix?: string
+      skipOnFail: boolean
+      bindVar?: string
+      comment?: string
+    }
+  | {
+      id: string
       kind: 'attr_incr'
       attr: string
       delta: ExprNode
@@ -314,6 +335,13 @@ export type StmtNode =
   | {
       id: string
       kind: 'return_stmt'
+      value?: ExprNode
+      comment?: string
+    }
+  | {
+      id: string
+      kind: 'throw_error'
+      message: ExprNode
       comment?: string
     }
   | {
@@ -502,6 +530,7 @@ const ALL_WITH_CUSTOMER: AllEventType[] = [
   'shop.purchased',
   'form.submitted',
   'menu.clicked',
+  'corp.called',
   'offer.accepted',
   'mandate.charged',
   'mandate.ended',
@@ -592,6 +621,14 @@ export const EVENT_FIELD_META: Record<EventFieldKind, EventFieldMeta> = {
   charged_total: { label: '累計回収額 (G)', shortLabel: '累計回収額', easy: true, isNumeric: true, events: ['mandate.charged', 'mandate.ended'] },
   mandate_remaining: { label: '残り回収額 (G)', shortLabel: '残り回収額', easy: true, isNumeric: true, events: ['mandate.charged'] },
   mandate_reason: { label: '終了理由 (completed/defaulted等)', shortLabel: '終了理由', easy: true, isNumeric: false, events: ['mandate.ended'] },
+
+  // Allay（他法人からの呼び出し）
+  caller_name: { label: '呼び出し元法人の名前', shortLabel: '呼び出し元の法人名', easy: true, isNumeric: false, events: ['corp.called'] },
+  caller_id: { label: '呼び出し元法人の識別名', shortLabel: '呼び出し元の識別名', easy: true, isNumeric: false, events: ['corp.called'] },
+  called_fn: { label: '呼ばれた公開関数名', shortLabel: '公開関数名', easy: true, isNumeric: false, events: ['corp.called'] },
+  called_args: { label: '渡された引数オブジェクト (event.args)', shortLabel: '引数オブジェクト', easy: false, isNumeric: false, events: ['corp.called'] },
+  origin_by_customer: { label: 'お客さんの操作で始まった呼び出しか', shortLabel: 'お客さん起点か', easy: false, isNumeric: false, isBool: true, events: ['corp.called'] },
+  origin_type: { label: '呼び出し元のきっかけ種別', shortLabel: '呼び出し元トリガー', easy: false, isNumeric: false, events: ['corp.called'] },
 }
 
 export function deepClone<T>(val: T): T {
@@ -778,6 +815,7 @@ function isPureExpr(e: ExprNode): boolean {
     case 'null_lit':
     case 'event_field':
     case 'form_field':
+    case 'arg_field':
     case 'stamp_metric':
     case 'var_ref':
     case 'list_length':
@@ -801,6 +839,8 @@ function isPureExpr(e: ExprNode): boolean {
       return isPureExpr(e.target) && isPureExpr(e.sep)
     case 'parse_int':
       return isPureExpr(e.text)
+    case 'is_integer':
+      return isPureExpr(e.value)
     case 'list_filter':
       return isPureExpr(e.list) && isPureExpr(e.cond)
     case 'list_map':
@@ -865,6 +905,8 @@ function exprReadsRecord(e: ExprNode, scope: RecordScope, name: string): boolean
       return exprReadsRecord(e.target, scope, name) || exprReadsRecord(e.sep, scope, name)
     case 'parse_int':
       return exprReadsRecord(e.text, scope, name)
+    case 'is_integer':
+      return exprReadsRecord(e.value, scope, name)
     case 'list_filter':
       return exprReadsRecord(e.list, scope, name) || exprReadsRecord(e.cond, scope, name)
     case 'list_map':

@@ -26,7 +26,7 @@ import DropDown from './DropDown.vue'
 import ExprSlot, { type SlotType } from './ExprSlot.vue'
 import FloatMenu from './FloatMenu.vue'
 import StmtStack from './StmtStack.vue'
-import { fitWidth } from './textWidth'
+import { fitWidth, type FitWidthOpts } from './textWidth'
 import { useResize } from './useResize'
 
 defineOptions({ name: 'StmtBlock' })
@@ -44,9 +44,11 @@ const props = withDefaults(
 )
 
 const showDetails = ref(false)
-const showCommentEdit = ref(false)
+const commentOpen = ref(false)
+const commentBtnEl = ref<HTMLElement | null>(null)
 const menuOpen = ref(false)
 const menuPoint = ref<{ x: number; y: number } | null>(null)
+const hasComment = computed(() => Boolean(props.stmt.comment && props.stmt.comment.trim()))
 
 const C_KINDS = new Set([
   'stamp_card',
@@ -117,8 +119,23 @@ function safeNum(raw: string, fallback: number): number {
   const n = Number(raw)
   return Number.isFinite(n) ? n : fallback
 }
-function inputWidth(s: string, min: number, max: number): string {
-  return fitWidth(String(s), min, max)
+function inputWidth(s: string, min: number, opts?: FitWidthOpts): string {
+  return fitWidth(String(s), min, opts)
+}
+function numWidth(s: string | number, min = 14): string {
+  return fitWidth(String(s), min, { tabular: true })
+}
+function closeComment() {
+  commentOpen.value = false
+  if (props.stmt.comment !== undefined && !props.stmt.comment.trim()) {
+    mutateSelf((s) => { delete s.comment })
+  }
+}
+function clearComment() {
+  commentOpen.value = false
+  if (props.stmt.comment !== undefined) {
+    mutateSelf((s) => { delete s.comment })
+  }
 }
 
 const numAttrs = computed(() => studioState.shopEnv.attrs.filter((x) => x.type === 'num'))
@@ -177,6 +194,22 @@ function addMenuButton() {
 }
 function removeMenuButton(idx: number) {
   mutateSelf((s) => { s.buttons.splice(idx, 1) })
+}
+
+function addAllayArg() {
+  mutateSelf((s) => {
+    const n = s.argsEntries.length + 1
+    s.argsEntries.push({ key: n === 1 ? 'n' : `arg${n}`, value: numLit(1) })
+  })
+}
+function removeAllayArg(idx: number) {
+  mutateSelf((s) => { s.argsEntries.splice(idx, 1) })
+}
+function toggleReturnValue(add: boolean) {
+  mutateSelf((s) => {
+    if (add) s.value = numLit(0)
+    else delete s.value
+  })
 }
 
 function toggleCustomRecipient(checked: boolean, field: 'customTo' | 'customCustomer') {
@@ -316,7 +349,7 @@ function setList(field: 'parts' | 'args', v: ExprNode, d?: boolean) {
 }
 
 const hasDetails = computed(() =>
-  ['cashback_pct', 'payout', 'offer_create', 'first_visit', 'bell_send', 'menu_open', 'attr_incr', 'attr_set'].includes(
+  ['cashback_pct', 'payout', 'offer_create', 'first_visit', 'bell_send', 'menu_open', 'allay_call', 'attr_incr', 'attr_set'].includes(
     props.stmt.kind,
   ),
 )
@@ -393,31 +426,16 @@ function addBelow() {
       {{ bubbleState.text }}
     </div>
 
-    <div
-      v-if="!preview && (stmt.comment || showCommentEdit)"
-      class="blk-note"
-      :style="{ left: geo.w + 14 + 'px' }"
-      @pointerdown.stop
-    >
-      <textarea
-        class="blk-note-input"
-        rows="2"
-        :value="stmt.comment ?? ''"
-        placeholder="コメント"
-        @input="mutateSelf((s) => { s.comment = ($event.target as HTMLTextAreaElement).value }, true)"
-      />
-    </div>
-
     <div ref="headEl" class="blk-row blk-head" @pointerdown="onRowPointerDown">
       <template v-if="stmt.kind === 'cashback_pct'">
         <DropDown :value="stmt.base" :options="BASE_OPTS" :disabled="preview" @change="(v) => mutateSelf((s) => { s.base = v })" />
         <span class="w">の</span>
         <span class="lit">
-          <input type="text" inputmode="decimal" class="lit-input num" :disabled="preview" :style="{ width: inputWidth(String(stmt.percent), 14, 60) }" :value="stmt.percent" @pointerdown.stop @input="mutateSelf((s) => { s.percent = safeNum(($event.target as HTMLInputElement).value, 0) }, true)" />
+          <input type="text" inputmode="decimal" class="lit-input num" :disabled="preview" :style="{ width: numWidth(stmt.percent) }" :value="stmt.percent" @pointerdown.stop @input="mutateSelf((s) => { s.percent = safeNum(($event.target as HTMLInputElement).value, 0) }, true)" />
         </span>
         <span class="w">% を還元（最大</span>
         <span class="lit">
-          <input type="text" inputmode="numeric" class="lit-input num" :disabled="preview" :style="{ width: inputWidth(String(stmt.maxG), 14, 60) }" :value="stmt.maxG" @pointerdown.stop @input="mutateSelf((s) => { s.maxG = safeNum(($event.target as HTMLInputElement).value, 1000) }, true)" />
+          <input type="text" inputmode="numeric" class="lit-input num" :disabled="preview" :style="{ width: numWidth(stmt.maxG) }" :value="stmt.maxG" @pointerdown.stop @input="mutateSelf((s) => { s.maxG = safeNum(($event.target as HTMLInputElement).value, 1000) }, true)" />
         </span>
         <span class="w">G）</span>
       </template>
@@ -455,11 +473,11 @@ function addBelow() {
       <template v-else-if="stmt.kind === 'stamp_card'">
         <span class="w">スタンプ</span>
         <span class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.recordName, 20, 160) }" :value="stmt.recordName" @pointerdown.stop @input="mutateSelf((s) => { s.recordName = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.recordName, 20) }" :value="stmt.recordName" @pointerdown.stop @input="mutateSelf((s) => { s.recordName = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">を押して</span>
         <span class="lit">
-          <input type="text" inputmode="numeric" class="lit-input num" :disabled="preview" :style="{ width: inputWidth(String(stmt.goal), 14, 60) }" :value="stmt.goal" @pointerdown.stop @input="mutateSelf((s) => { s.goal = Math.max(1, safeNum(($event.target as HTMLInputElement).value, 10)) }, true)" />
+          <input type="text" inputmode="numeric" class="lit-input num" :disabled="preview" :style="{ width: numWidth(stmt.goal) }" :value="stmt.goal" @pointerdown.stop @input="mutateSelf((s) => { s.goal = Math.max(1, safeNum(($event.target as HTMLInputElement).value, 10)) }, true)" />
         </span>
         <span class="w">個ごとに</span>
       </template>
@@ -470,11 +488,11 @@ function addBelow() {
 
       <template v-else-if="stmt.kind === 'time_window'">
         <span class="lit">
-          <input type="text" inputmode="numeric" class="lit-input num" :disabled="preview" :style="{ width: inputWidth(String(stmt.startHour), 14, 40) }" :value="stmt.startHour" @pointerdown.stop @input="mutateSelf((s) => { s.startHour = safeNum(($event.target as HTMLInputElement).value, 0) }, true)" />
+          <input type="text" inputmode="numeric" class="lit-input num" :disabled="preview" :style="{ width: numWidth(stmt.startHour) }" :value="stmt.startHour" @pointerdown.stop @input="mutateSelf((s) => { s.startHour = safeNum(($event.target as HTMLInputElement).value, 0) }, true)" />
         </span>
         <span class="w">時〜</span>
         <span class="lit">
-          <input type="text" inputmode="numeric" class="lit-input num" :disabled="preview" :style="{ width: inputWidth(String(stmt.endHour), 14, 40) }" :value="stmt.endHour" @pointerdown.stop @input="mutateSelf((s) => { s.endHour = safeNum(($event.target as HTMLInputElement).value, 0) }, true)" />
+          <input type="text" inputmode="numeric" class="lit-input num" :disabled="preview" :style="{ width: numWidth(stmt.endHour) }" :value="stmt.endHour" @pointerdown.stop @input="mutateSelf((s) => { s.endHour = safeNum(($event.target as HTMLInputElement).value, 0) }, true)" />
         </span>
         <span class="w">時なら</span>
       </template>
@@ -482,7 +500,7 @@ function addBelow() {
       <template v-else-if="stmt.kind === 'record_incr' || stmt.kind === 'record_set' || stmt.kind === 'record_delete'">
         <DropDown :value="stmt.scope" :options="SCOPE_OPTS" :disabled="preview" @change="(v) => mutateSelf((s) => { s.scope = v })" />
         <span class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20, 180) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <template v-if="stmt.kind === 'record_incr'">
           <span class="w">を</span>
@@ -517,7 +535,7 @@ function addBelow() {
           @change="(v) => mutateSelf((s) => { s.menu = v })"
         />
         <span v-else class="lit">
-          <input type="text" class="lit-input mono" :disabled="preview" :style="{ width: inputWidth(stmt.menu, 60, 180) }" :value="stmt.menu" @pointerdown.stop @input="mutateSelf((s) => { s.menu = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input mono" :disabled="preview" :style="{ width: inputWidth(stmt.menu, 60, { mono: true, size: 12 }) }" :value="stmt.menu" @pointerdown.stop @input="mutateSelf((s) => { s.menu = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">を開く</span>
         <template v-if="stmt.customTo">
@@ -526,7 +544,7 @@ function addBelow() {
         </template>
         <template v-for="(ve, vi) in stmt.values" :key="'mv_' + vi">
           <span class="lit" @pointerdown.stop>
-            <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(ve.key, 18, 90) }" :value="ve.key" @input="mutateSelf((s) => { s.values[vi].key = ($event.target as HTMLInputElement).value }, true)" />
+            <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(ve.key, 18) }" :value="ve.key" @input="mutateSelf((s) => { s.values[vi].key = ($event.target as HTMLInputElement).value }, true)" />
           </span>
           <span class="w">=</span>
           <ExprSlot :expr="ve.value" :readonly="preview" :path="p('values', vi, 'value')" @update="(v, d) => mutateSelf((s) => { s.values[vi].value = v }, d)" />
@@ -535,7 +553,7 @@ function addBelow() {
         <template v-for="(be, bi) in stmt.buttons" :key="'mb_' + bi">
           <span class="w">ボタン</span>
           <span class="lit" @pointerdown.stop>
-            <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(be.key, 24, 100) }" :value="be.key" @input="mutateSelf((s) => { s.buttons[bi].key = ($event.target as HTMLInputElement).value }, true)" />
+            <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(be.key, 24) }" :value="be.key" @input="mutateSelf((s) => { s.buttons[bi].key = ($event.target as HTMLInputElement).value }, true)" />
           </span>
           <template v-if="be.hidden">
             <span class="w">隠す</span>
@@ -554,6 +572,35 @@ function addBelow() {
         <label class="blk-check" @pointerdown.stop>
           <input type="checkbox" :checked="stmt.skipOnNotNow" :disabled="preview" @change="mutateSelf((s) => { s.skipOnNotNow = ($event.target as HTMLInputElement).checked })" />
           <span>開けない時は飛ばす</span>
+        </label>
+      </template>
+
+      <template v-else-if="stmt.kind === 'allay_call'">
+        <span class="w">他の法人の関数</span>
+        <ExprSlot :expr="stmt.fn" accept="text" :readonly="preview" :path="p('fn')" @update="(v, d) => mutateSelf((s) => { s.fn = v }, d)" />
+        <span class="w">を呼ぶ</span>
+        <template v-for="(ae, ai) in stmt.argsEntries" :key="'aa_' + ai">
+          <span class="lit" @pointerdown.stop>
+            <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(ae.key, 18) }" :value="ae.key" @input="mutateSelf((s) => { s.argsEntries[ai].key = ($event.target as HTMLInputElement).value }, true)" />
+          </span>
+          <span class="w">=</span>
+          <ExprSlot :expr="ae.value" :readonly="preview" :path="p('argsEntries', ai, 'value')" @update="(v, d) => mutateSelf((s) => { s.argsEntries[ai].value = v }, d)" />
+          <button v-if="!preview" type="button" class="blk-btn blk-btn-icon" title="引数を外す" @pointerdown.stop @click.stop="removeAllayArg(ai)">×</button>
+        </template>
+        <button v-if="!preview" type="button" class="blk-btn" @pointerdown.stop @click.stop="addAllayArg">＋引数</button>
+        <template v-if="stmt.passCustomer && stmt.customCustomer">
+          <span class="w">顧客</span>
+          <ExprSlot :expr="stmt.customCustomer" accept="text" :readonly="preview" :path="p('customCustomer')" @update="(v, d) => mutateSelf((s) => { s.customCustomer = v }, d)" />
+        </template>
+        <template v-if="stmt.bindVar">
+          <span class="w">→ 変数</span>
+          <span class="lit" @pointerdown.stop>
+            <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.bindVar, 24) }" :value="stmt.bindVar" @input="mutateSelf((s) => { s.bindVar = ($event.target as HTMLInputElement).value }, true)" />
+          </span>
+        </template>
+        <label class="blk-check" @pointerdown.stop>
+          <input type="checkbox" :checked="stmt.skipOnFail" :disabled="preview" @change="mutateSelf((s) => { s.skipOnFail = ($event.target as HTMLInputElement).checked })" />
+          <span>失敗時は飛ばす</span>
         </label>
       </template>
 
@@ -643,7 +690,20 @@ function addBelow() {
       </template>
 
       <template v-else-if="stmt.kind === 'return_stmt'">
-        <span class="w">ここで終わる</span>
+        <template v-if="stmt.value">
+          <span class="w">値を返して終わる</span>
+          <ExprSlot :expr="stmt.value" :insideStamp="insideStamp" :readonly="preview" :path="p('value')" @update="(v, d) => mutateSelf((s) => { s.value = v }, d)" />
+          <button v-if="!preview" type="button" class="blk-btn blk-btn-icon" title="戻り値を外す" @pointerdown.stop @click.stop="toggleReturnValue(false)">×</button>
+        </template>
+        <template v-else>
+          <span class="w">ここで終わる</span>
+          <button v-if="!preview" type="button" class="blk-btn" @pointerdown.stop @click.stop="toggleReturnValue(true)">＋値を返す</button>
+        </template>
+      </template>
+
+      <template v-else-if="stmt.kind === 'throw_error'">
+        <span class="w">エラーで止める</span>
+        <ExprSlot :expr="stmt.message" accept="text" :insideStamp="insideStamp" :readonly="preview" :path="p('message')" @update="(v, d) => mutateSelf((s) => { s.message = v }, d)" />
       </template>
 
       <template v-else-if="stmt.kind === 'loop_ctrl'">
@@ -653,7 +713,7 @@ function addBelow() {
       <template v-else-if="stmt.kind === 'var_decl'">
         <span class="w">変数</span>
         <span class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20, 160) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">を作って</span>
         <ExprSlot :expr="stmt.init" :insideStamp="insideStamp" :readonly="preview" :path="p('init')" @update="(v, d) => mutateSelf((s) => { s.init = v }, d)" />
@@ -696,7 +756,7 @@ function addBelow() {
         <ExprSlot :expr="stmt.target" :insideStamp="insideStamp" :readonly="preview" :path="p('target')" @update="(v, d) => mutateSelf((s) => { s.target = v }, d)" />
         <span class="w">の項目</span>
         <span class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.prop, 20, 140) }" :value="stmt.prop" @pointerdown.stop @input="mutateSelf((s) => { s.prop = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.prop, 20) }" :value="stmt.prop" @pointerdown.stop @input="mutateSelf((s) => { s.prop = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">を</span>
         <ExprSlot :expr="stmt.value" :insideStamp="insideStamp" :readonly="preview" :path="p('value')" @update="(v, d) => mutateSelf((s) => { s.value = v }, d)" />
@@ -706,7 +766,7 @@ function addBelow() {
       <template v-else-if="stmt.kind === 'list_decl'">
         <span class="w">リスト</span>
         <span class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20, 160) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <template v-if="stmt.items.length === 0">
           <span class="w">を作る</span>
@@ -749,7 +809,7 @@ function addBelow() {
         <span class="w">を リスト</span>
         <DropDown v-if="declaredLists.length > 0" :value="stmt.name" :options="listOpts(stmt.name)" :disabled="preview" @change="onListPick" />
         <span v-else class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20, 140) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">に追加</span>
       </template>
@@ -758,7 +818,7 @@ function addBelow() {
         <span class="w">リスト</span>
         <DropDown v-if="declaredLists.length > 0" :value="stmt.name" :options="listOpts(stmt.name)" :disabled="preview" @change="onListPick" />
         <span v-else class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20, 140) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">の</span>
         <ExprSlot :expr="stmt.index" accept="num" :insideStamp="insideStamp" :readonly="preview" :path="p('index')" @update="(v, d) => mutateSelf((s) => { s.index = v }, d)" />
@@ -769,7 +829,7 @@ function addBelow() {
         <span class="w">リスト</span>
         <DropDown v-if="declaredLists.length > 0" :value="stmt.name" :options="listOpts(stmt.name)" :disabled="preview" @change="onListPick" />
         <span v-else class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20, 140) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">のすべてを削除</span>
       </template>
@@ -779,7 +839,7 @@ function addBelow() {
         <span class="w">を リスト</span>
         <DropDown v-if="declaredLists.length > 0" :value="stmt.name" :options="listOpts(stmt.name)" :disabled="preview" @change="onListPick" />
         <span v-else class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20, 140) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">の</span>
         <ExprSlot :expr="stmt.index" accept="num" :insideStamp="insideStamp" :readonly="preview" :path="p('index')" @update="(v, d) => mutateSelf((s) => { s.index = v }, d)" />
@@ -790,7 +850,7 @@ function addBelow() {
         <span class="w">リスト</span>
         <DropDown v-if="declaredLists.length > 0" :value="stmt.name" :options="listOpts(stmt.name)" :disabled="preview" @change="onListPick" />
         <span v-else class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20, 140) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.name, 20) }" :value="stmt.name" @pointerdown.stop @input="mutateSelf((s) => { s.name = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">の</span>
         <ExprSlot :expr="stmt.index" accept="num" :insideStamp="insideStamp" :readonly="preview" :path="p('index')" @update="(v, d) => mutateSelf((s) => { s.index = v }, d)" />
@@ -830,7 +890,7 @@ function addBelow() {
         <ExprSlot :expr="stmt.list" :readonly="preview" :path="p('list')" @update="(v, d) => mutateSelf((s) => { s.list = v }, d)" />
         <span class="w">の各</span>
         <span class="lit">
-          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.itemVar, 20, 120) }" :value="stmt.itemVar" @pointerdown.stop @input="mutateSelf((s) => { s.itemVar = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :disabled="preview" :style="{ width: inputWidth(stmt.itemVar, 20) }" :value="stmt.itemVar" @pointerdown.stop @input="mutateSelf((s) => { s.itemVar = ($event.target as HTMLInputElement).value }, true)" />
         </span>
         <span class="w">について</span>
       </template>
@@ -842,9 +902,20 @@ function addBelow() {
       <template v-else-if="stmt.kind === 'raw_js_stmt'">
         <span class="w">JS</span>
         <span class="lit">
-          <input type="text" class="lit-input mono" spellcheck="false" :disabled="preview" :style="{ width: fitWidth(stmt.code, 120, 560, { mono: true, size: 12 }) }" :value="stmt.code" @pointerdown.stop @input="mutateSelf((s) => { s.code = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input mono" spellcheck="false" :disabled="preview" :style="{ width: fitWidth(stmt.code, 120, { mono: true, size: 12 }) }" :value="stmt.code" @pointerdown.stop @input="mutateSelf((s) => { s.code = ($event.target as HTMLInputElement).value }, true)" />
         </span>
       </template>
+
+      <button
+        v-if="!preview && (hasComment || commentOpen)"
+        ref="commentBtnEl"
+        type="button"
+        class="blk-comment-btn"
+        :title="stmt.comment?.trim() || 'コメント'"
+        aria-label="コメントを編集"
+        @pointerdown.stop
+        @click.stop="commentOpen = !commentOpen"
+      >//</button>
 
       <button
         v-if="badge?.warning"
@@ -874,19 +945,19 @@ function addBelow() {
       <template v-if="stmt.kind === 'cashback_pct' || stmt.kind === 'payout'">
         <span class="w">明細メモ</span>
         <span class="lit">
-          <input type="text" class="lit-input" maxlength="64" :style="{ width: inputWidth(stmt.memo ?? '', 60, 200) }" :value="stmt.memo ?? ''" placeholder="例: 来店ポイント" @input="mutateSelf((s) => { s.memo = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" maxlength="64" :style="{ width: inputWidth(stmt.memo ?? '', 60, { placeholder: '例: 来店ポイント' }) }" :value="stmt.memo ?? ''" placeholder="例: 来店ポイント" @input="mutateSelf((s) => { s.memo = ($event.target as HTMLInputElement).value }, true)" />
         </span>
       </template>
       <template v-if="stmt.kind === 'payout'">
         <span class="w">最大</span>
         <span class="lit">
-          <input type="text" inputmode="numeric" class="lit-input num" :style="{ width: inputWidth(String(stmt.maxG ?? 1000), 14, 60) }" :value="stmt.maxG ?? 1000" @input="mutateSelf((s) => { s.maxG = safeNum(($event.target as HTMLInputElement).value, 1000) }, true)" />
+          <input type="text" inputmode="numeric" class="lit-input num" :style="{ width: numWidth(stmt.maxG ?? 1000) }" :value="stmt.maxG ?? 1000" @input="mutateSelf((s) => { s.maxG = safeNum(($event.target as HTMLInputElement).value, 1000) }, true)" />
         </span>
         <span class="w">G</span>
         <template v-if="isAll">
           <span class="w">キー枝番</span>
           <span class="lit">
-            <input type="text" class="lit-input" :style="{ width: inputWidth(stmt.keySuffix ?? '', 30, 100) }" :value="stmt.keySuffix ?? ''" placeholder="自動" @input="mutateSelf((s) => { s.keySuffix = ($event.target as HTMLInputElement).value }, true)" />
+            <input type="text" class="lit-input" :style="{ width: inputWidth(stmt.keySuffix ?? '', 30, { placeholder: '自動' }) }" :value="stmt.keySuffix ?? ''" placeholder="自動" @input="mutateSelf((s) => { s.keySuffix = ($event.target as HTMLInputElement).value }, true)" />
           </span>
         </template>
       </template>
@@ -902,10 +973,30 @@ function addBelow() {
         </label>
         <ExprSlot v-if="stmt.start" :expr="stmt.start" accept="text" :path="p('start')" @update="(v, d) => mutateSelf((s) => { s.start = v }, d)" />
       </template>
+      <template v-if="stmt.kind === 'allay_call'">
+        <label class="blk-check">
+          <input type="checkbox" :checked="stmt.passCustomer" @change="mutateSelf((s) => { s.passCustomer = ($event.target as HTMLInputElement).checked; if (!s.passCustomer) delete s.customCustomer })" />
+          <span>お客さんIDを渡す</span>
+        </label>
+        <label v-if="stmt.passCustomer" class="blk-check">
+          <input type="checkbox" :checked="Boolean(stmt.customCustomer)" @change="toggleCustomRecipient(($event.target as HTMLInputElement).checked, 'customCustomer')" />
+          <span>対象顧客を別に指定</span>
+        </label>
+        <span class="w">戻り値の変数名</span>
+        <span class="lit">
+          <input type="text" class="lit-input" :style="{ width: inputWidth(stmt.bindVar ?? '', 44, { placeholder: 'なし' }) }" :value="stmt.bindVar ?? ''" placeholder="なし" @input="mutateSelf((s) => { const v = ($event.target as HTMLInputElement).value.trim(); if (v) s.bindVar = v; else delete s.bindVar }, true)" />
+        </span>
+        <template v-if="isAll">
+          <span class="w">キー枝番</span>
+          <span class="lit">
+            <input type="text" class="lit-input" :style="{ width: inputWidth(stmt.keySuffix ?? '', 30, { placeholder: '自動' }) }" :value="stmt.keySuffix ?? ''" placeholder="自動" @input="mutateSelf((s) => { s.keySuffix = ($event.target as HTMLInputElement).value }, true)" />
+          </span>
+        </template>
+      </template>
       <template v-if="stmt.kind === 'first_visit'">
         <span class="w">記録名</span>
         <span class="lit">
-          <input type="text" class="lit-input" :style="{ width: inputWidth(stmt.recordName, 20, 160) }" :value="stmt.recordName" @input="mutateSelf((s) => { s.recordName = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input" :style="{ width: inputWidth(stmt.recordName, 20) }" :value="stmt.recordName" @input="mutateSelf((s) => { s.recordName = ($event.target as HTMLInputElement).value }, true)" />
         </span>
       </template>
     </div>
@@ -963,12 +1054,35 @@ function addBelow() {
       <div :ref="regLabel" class="blk-row c-label" @pointerdown="onRowPointerDown">
         <span class="w">catch</span>
         <span class="lit" @pointerdown.stop>
-          <input type="text" class="lit-input mono" :disabled="preview" :style="{ width: fitWidth(stmt.errVar, 14, 80, { mono: true, size: 12 }) }" :value="stmt.errVar" @input="mutateSelf((s) => { s.errVar = ($event.target as HTMLInputElement).value }, true)" />
+          <input type="text" class="lit-input mono" :disabled="preview" :style="{ width: fitWidth(stmt.errVar, 14, { mono: true, size: 12 }) }" :value="stmt.errVar" @input="mutateSelf((s) => { s.errVar = ($event.target as HTMLInputElement).value }, true)" />
         </span>
       </div>
       <div :ref="regMouth" class="c-mouth"><StmtStack v-if="!preview" :list="stmt.catchBody" :containerId="stmt.id + ':catchBody'" :insideStamp="insideStamp" /></div>
       <div class="c-foot" @pointerdown="onRowPointerDown" />
     </template>
+
+    <FloatMenu
+      v-if="!preview"
+      :open="commentOpen"
+      :anchor="commentBtnEl ?? headEl"
+      :width="240"
+      title="コメント"
+      focusSelector=".blk-note-input"
+      @close="closeComment"
+    >
+      <div class="blk-note-box">
+        <textarea
+          class="blk-note-input"
+          rows="3"
+          :value="stmt.comment ?? ''"
+          placeholder="このブロックへのメモ（JS の // コメント）"
+          @input="mutateSelf((s) => { s.comment = ($event.target as HTMLTextAreaElement).value }, true)"
+        />
+        <div v-if="hasComment" class="blk-note-foot">
+          <button type="button" class="link-btn is-danger" @click="clearComment">コメントを削除</button>
+        </div>
+      </div>
+    </FloatMenu>
 
     <FloatMenu v-if="!preview" :open="menuOpen" :anchor="rootEl" :point="menuPoint" :width="220" title="ブロック" @close="menuOpen = false">
       <button type="button" class="menu-item" @click="menuAction(addBelow)">この下にブロックを追加</button>
@@ -988,7 +1102,8 @@ function addBelow() {
       >リスト名を変更（参照も一括）</button>
       <button type="button" class="menu-item" @click="menuAction(() => duplicateSingleBlock(stmt, containerId, index + 1))">複製</button>
       <button v-if="hasDetails" type="button" class="menu-item" @click="menuAction(() => (showDetails = !showDetails))">{{ showDetails ? '詳細を閉じる' : '詳細設定' }}</button>
-      <button type="button" class="menu-item" @click="menuAction(() => (showCommentEdit = !showCommentEdit))">{{ showCommentEdit || stmt.comment ? 'コメントを隠す' : 'コメントを付ける' }}</button>
+      <button type="button" class="menu-item" @click="menuAction(() => (commentOpen = true))">{{ hasComment ? 'コメントを編集' : 'コメントを付ける' }}</button>
+      <button v-if="hasComment" type="button" class="menu-item" @click="menuAction(clearComment)">コメントを削除</button>
       <button v-if="!containerId.startsWith('scratch:')" type="button" class="menu-item" @click="menuAction(() => parkBlockToScratchpad(stmt.id))">仮置きへ（コードから外す）</button>
       <div class="menu-sep" />
       <button type="button" class="menu-item is-danger" @click="menuAction(() => deleteBlock(stmt.id, 'single'))">削除</button>

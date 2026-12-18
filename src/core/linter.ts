@@ -1,5 +1,6 @@
 import * as acorn from 'acorn'
 import {
+  CALLED_FORBIDDEN_SERVICES,
   CRAFTER_FUEL,
   DEFAULT_LIMITS,
   MARKET_METHOD_FUEL,
@@ -36,6 +37,8 @@ export interface LintFinding {
     | 'bell_text'
     | 'retry_swallow'
     | 'dry_run'
+    | 'allay_try'
+    | 'called_services'
   severity: LintSeverity
   line: number
   col: number
@@ -317,6 +320,7 @@ export function analyzeNozkCode(
   const declarators: any[] = []
   const assigns: any[] = []
   const catchClauses: any[] = []
+  const tryBlocks: any[] = []
   const prngDirectHits: any[] = []
   const forOfNodes: any[] = []
 
@@ -374,6 +378,8 @@ export function analyzeNozkCode(
       forOfNodes.push(node)
     } else if (node.type === 'CatchClause') {
       catchClauses.push(node)
+    } else if (node.type === 'TryStatement' && node.block) {
+      tryBlocks.push(node.block)
     }
 
     const curFn = FN_TYPES.has(node.type) ? node : fn
@@ -476,6 +482,18 @@ export function analyzeNozkCode(
         message: `nozk.${s} を呼び出していますが、設定の「使用するサービス」に ${SERVICES[s].label} がありません。`,
       })
     }
+  }
+  if (
+    lintCtx?.trigger === 'corp.called' &&
+    effectiveDeclared.some((s) => CALLED_FORBIDDEN_SERVICES.includes(s))
+  ) {
+    findings.push({
+      rule: 'called_services',
+      severity: 'error',
+      line: 1,
+      col: 0,
+      message: '他の法人から呼ばれる関数では、払い出し・放送・申し出・Allay を使えません',
+    })
   }
   if (declaredServices) {
     for (const s of declaredServices) {
@@ -839,8 +857,40 @@ export function analyzeNozkCode(
         }
       }
     }
-    if ((c.svc === 'payouts' || c.svc === 'offers') && c.method === 'create') {
-      const isOffer = c.svc === 'offers'
+    if (c.svc === 'allay' && c.method === 'call') {
+      const inTry = tryBlocks.some((b) => b.start <= c.node.start && c.node.end <= b.end)
+      if (!inTry) {
+        findings.push({
+          rule: 'allay_try',
+          severity: 'risk',
+          line: loc.line,
+          col: loc.column,
+          message: 'nozk.allay.call は try で囲んでください。呼び出した関数が失敗すると、この実行も失敗して終わります。',
+        })
+      }
+    }
+    if (
+      ((c.svc === 'payouts' || c.svc === 'offers') && c.method === 'create') ||
+      (c.svc === 'allay' && c.method === 'call')
+    ) {
+      const keyMsgs =
+        c.svc === 'offers'
+          ? {
+              missing: 'key が指定されていません。申し出には key が必須のため、実行時に bad_args エラーになります。',
+              constant: 'key が固定値のため、2回目以降の申し出は送られず、1回目の結果が返ります。key には event.id を含めてください。',
+              noId: 'key に event.id が含まれていないため、同じイベントで申し出が二重に送られるおそれがあります。',
+            }
+          : c.svc === 'allay'
+            ? {
+                missing: 'key が指定されていません。呼び出しには key が必須のため、実行時に bad_args エラーになります。',
+                constant: 'key が固定値のため、2回目以降の呼び出しは実行されず、1回目の結果が返ります。key には event.id を含めてください。',
+                noId: 'key に event.id が含まれていないため、別のイベントの呼び出しに1回目の結果が返るか、同じイベントで二重に実行されるおそれがあります。',
+              }
+            : {
+                missing: 'key が指定されていません。払い出しには重複防止の key が必須です。',
+                constant: 'key が固定値のため、2回目以降の払い出しがスキップされます。event.id を含めてください。',
+                noId: 'key に event.id が含まれていないため、二重払い出しのおそれがあります。',
+              }
       const obj = resolveObjArg(c.node.arguments[0])
       if (obj) {
         const kProp = findProp(obj, 'key')
@@ -850,9 +900,7 @@ export function analyzeNozkCode(
             severity: 'risk',
             line: loc.line,
             col: loc.column,
-            message: isOffer
-              ? 'key が指定されていません。申し出には key が必須のため、実行時に bad_args エラーになります。'
-              : 'key が指定されていません。払い出しには重複防止の key が必須です。',
+            message: keyMsgs.missing,
           })
         } else if (kProp.found) {
           const kv = kProp.found.value
@@ -862,9 +910,7 @@ export function analyzeNozkCode(
               severity: 'risk',
               line: kv.loc.start.line,
               col: kv.loc.start.column,
-              message: isOffer
-                ? 'key が固定値のため、2回目以降の申し出は送られず、1回目の結果が返ります。key には event.id を含めてください。'
-                : 'key が固定値のため、2回目以降の払い出しがスキップされます。event.id を含めてください。',
+              message: keyMsgs.constant,
             })
           } else if (
             eventInfo &&
@@ -884,13 +930,11 @@ export function analyzeNozkCode(
               severity: 'risk',
               line: kv.loc.start.line,
               col: kv.loc.start.column,
-              message: isOffer
-                ? 'key に event.id が含まれていないため、同じイベントで申し出が二重に送られるおそれがあります。'
-                : 'key に event.id が含まれていないため、二重払い出しのおそれがあります。',
+              message: keyMsgs.noId,
             })
           }
         }
-        if (!isOffer) {
+        if (c.svc === 'payouts') {
           const amtProp = findProp(obj, 'amount').found
           if (
             amtProp &&
@@ -1033,6 +1077,7 @@ export function analyzeNozkCode(
     offers: { create: 0 },
     horn: { send: 1 },
     menus: { open: 1 },
+    allay: { call: 1 },
   }
   const counts: Record<ServiceId, { calls: number; charged: number; loop: boolean }> = {
     chest: { calls: 0, charged: 0, loop: false },
@@ -1043,6 +1088,7 @@ export function analyzeNozkCode(
     offers: { calls: 0, charged: 0, loop: false },
     horn: { calls: 0, charged: 0, loop: false },
     menus: { calls: 0, charged: 0, loop: false },
+    allay: { calls: 0, charged: 0, loop: false },
   }
 
   const marketFuel = {

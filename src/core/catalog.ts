@@ -59,6 +59,8 @@ export interface PaletteTemplate {
   hint?: string
   needsCustomer?: boolean
   needsAmount?: boolean
+  forbiddenOnCalled?: boolean
+  easyOnCalled?: boolean
   create: () => StmtNode
 }
 
@@ -89,12 +91,14 @@ export function categoryForStmt(stmt: StmtNode): BlockCategory {
     case 'bell_send':
     case 'menu_open':
     case 'horn_send':
+    case 'allay_call':
     case 'log_stmt':
       return 'notice'
     case 'time_window':
     case 'if_stmt':
     case 'safe_try':
     case 'return_stmt':
+    case 'throw_error':
     case 'loop_ctrl':
     case 'repeat_n':
     case 'for_of':
@@ -128,6 +132,7 @@ export function categoryForExpr(expr: ExprNode): BlockCategory {
   switch (expr.kind) {
     case 'event_field':
     case 'form_field':
+    case 'arg_field':
     case 'market_call':
       return 'payment'
     case 'record_get':
@@ -177,6 +182,7 @@ export function exprOutputType(expr: ExprNode): ValueType {
     case 'is_multiple':
     case 'in_range':
     case 'is_null':
+    case 'is_integer':
     case 'list_contains':
     case 'seq_includes':
       return 'bool'
@@ -186,6 +192,7 @@ export function exprOutputType(expr: ExprNode): ValueType {
       return m?.isNumeric ? 'num' : 'text'
     }
     case 'form_field':
+    case 'arg_field':
       return 'value'
     case 'prop_get':
       return expr.prop === 'length' ? 'num' : 'value'
@@ -230,6 +237,7 @@ export interface ReporterTemplate {
   events?: AllEventType[]
   marketEasyOnSpyglass?: boolean
   easyOnCasino?: boolean
+  easyOnCalled?: boolean
   create: () => ExprNode
 }
 
@@ -271,6 +279,12 @@ const ALL_EVENT_FIELDS: EventFieldKind[] = [
   'charged_total',
   'mandate_remaining',
   'mandate_reason',
+  'caller_name',
+  'caller_id',
+  'called_fn',
+  'called_args',
+  'origin_by_customer',
+  'origin_type',
   'customer_name',
   'terminal_name',
   'today_date',
@@ -310,6 +324,14 @@ const ALL_EVENT_FIELDS: EventFieldKind[] = [
 
 export const REPORTER_TEMPLATES: ReporterTemplate[] = [
   ...ALL_EVENT_FIELDS.map(field),
+  {
+    id: 'rp_arg_field',
+    category: 'payment',
+    tier: 'easy',
+    events: ['corp.called'],
+    label: '呼び出し引数',
+    create: () => ({ kind: 'arg_field', key: 'n' }),
+  },
   {
     id: 'rp_form_field',
     category: 'payment',
@@ -448,6 +470,7 @@ export const REPORTER_TEMPLATES: ReporterTemplate[] = [
   { id: 'rp_multiple', category: 'operator', tier: 'easy', label: '倍数', create: () => ({ kind: 'is_multiple', value: numLit(0), divisor: numLit(10) }) },
   { id: 'rp_range', category: 'operator', tier: 'easy', label: '間', create: () => ({ kind: 'in_range', value: numLit(0), min: numLit(1000), max: numLit(5000) }) },
   { id: 'rp_isnull', category: 'operator', tier: 'easy', label: '未設定', create: () => ({ kind: 'is_null', value: { kind: 'attr_get', attr: 'rank' } }) },
+  { id: 'rp_is_integer', category: 'operator', tier: 'all', easyOnCalled: true, label: '整数である', create: () => ({ kind: 'is_integer', value: numLit(0) }) },
   { id: 'rp_join', category: 'operator', tier: 'easy', label: 'つなげる', create: () => ({ kind: 'text_join', parts: [strLit('こんにちは'), strLit('さん')] }) },
   {
     id: 'rp_seq_includes',
@@ -518,6 +541,12 @@ export function declaredVarNames(program: BlockProgram): string[] {
       } else if (s.kind === 'for_of') {
         const n = s.itemVar.trim()
         if (n) seen.add(n)
+      } else if (
+        (s.kind === 'allay_call' || s.kind === 'offer_create' || s.kind === 'menu_open' || s.kind === 'chest_raw_incr') &&
+        s.bindVar
+      ) {
+        const n = s.bindVar.trim()
+        if (n) seen.add(n)
       }
       for (const ch of getChildStmtLists(s)) walk(ch.list)
     }
@@ -577,9 +606,14 @@ export function visibleReporters(
 ): ReporterTemplate[] {
   const lists = declaredLists ?? (declaredVars !== undefined ? [] : undefined)
   const isSpyglassActive = activeEvents.includes('auction.listed') || activeEvents.includes('decree.issued')
+  const isCalledActive = activeEvents.includes('corp.called')
   const out: ReporterTemplate[] = []
   for (const t of REPORTER_TEMPLATES) {
-    const easyOk = t.tier === 'easy' || (t.marketEasyOnSpyglass && isSpyglassActive) || (t.easyOnCasino && casinoLicensed)
+    const easyOk =
+      t.tier === 'easy' ||
+      (t.marketEasyOnSpyglass && isSpyglassActive) ||
+      (t.easyOnCasino && casinoLicensed) ||
+      (t.easyOnCalled && isCalledActive)
     if (mode !== 'all' && !easyOk) continue
     if (category && t.category !== category) continue
     if (t.events && !t.events.some((ev) => activeEvents.includes(ev))) continue
@@ -630,6 +664,7 @@ const CUSTOMER_EVENTS = new Set<AllEventType>([
   'shop.purchased',
   'form.submitted',
   'menu.clicked',
+  'corp.called',
   'offer.accepted',
   'mandate.charged',
   'mandate.ended',
@@ -647,10 +682,14 @@ export function visibleTemplates(
   const allTaken = [...(declaredVars ?? []), ...(lists ?? [])]
   const hasCustomer = activeEvents.some((ev) => CUSTOMER_EVENTS.has(ev))
   const hasAmount = activeEvents.some((ev) => AMOUNT_EVENTS.has(ev))
+  const isCalledActive = activeEvents.includes('corp.called')
+  const isCalledOnly = activeEvents.length > 0 && activeEvents.every((ev) => ev === 'corp.called')
   const out: PaletteTemplate[] = []
   for (const t of PALETTE_TEMPLATES) {
-    if (mode !== 'all' && t.tier !== 'easy') continue
+    const easyOk = t.tier === 'easy' || (t.easyOnCalled && isCalledActive)
+    if (mode !== 'all' && !easyOk) continue
     if (category && t.category !== category) continue
+    if (mode !== 'all' && t.forbiddenOnCalled && isCalledOnly) continue
     if (mode !== 'all' && t.needsCustomer && !hasCustomer) continue
     if (mode !== 'all' && t.needsAmount && !hasAmount) continue
     if (declaredVars !== undefined) {
@@ -731,6 +770,7 @@ export const PALETTE_TEMPLATES: PaletteTemplate[] = [
     tier: 'easy',
     needsCustomer: true,
     needsAmount: true,
+    forbiddenOnCalled: true,
     title: '支払額の {} % を還元',
     hint: '手数料 1G / 回',
     create: () => ({ id: nextBlockId(), kind: 'cashback_pct', percent: 3, maxG: 1000, base: 'amount' }),
@@ -739,6 +779,7 @@ export const PALETTE_TEMPLATES: PaletteTemplate[] = [
     id: 'tpl_payout_fixed',
     category: 'payout',
     tier: 'easy',
+    forbiddenOnCalled: true,
     title: '{} G を還元',
     hint: '手数料 1G / 回',
     create: () => ({ id: nextBlockId(), kind: 'payout', amount: numLit(100) }),
@@ -748,6 +789,7 @@ export const PALETTE_TEMPLATES: PaletteTemplate[] = [
     category: 'payout',
     tier: 'easy',
     needsCustomer: true,
+    forbiddenOnCalled: true,
     title: '定期引き落としの申し出 {}',
     hint: 'Hopper（無料）',
     create: () => ({
@@ -860,6 +902,7 @@ export const PALETTE_TEMPLATES: PaletteTemplate[] = [
     category: 'notice',
     tier: 'easy',
     needsCustomer: true,
+    forbiddenOnCalled: true,
     title: 'メニュー {} を開く',
     hint: 'Shulker（鉄インゴット 0.2 / 回。レジ・フォーム・メニュー操作から10秒以内）',
     create: () => ({
@@ -872,9 +915,26 @@ export const PALETTE_TEMPLATES: PaletteTemplate[] = [
     }),
   },
   {
+    id: 'tpl_allay_call',
+    category: 'notice',
+    tier: 'easy',
+    forbiddenOnCalled: true,
+    title: '他の法人の関数 {} を呼ぶ',
+    hint: 'Allay（石炭 1個 / 回、1実行5回まで）',
+    create: () => ({
+      id: nextBlockId(),
+      kind: 'allay_call',
+      fn: strLit('sample-mall/add-points'),
+      argsEntries: [],
+      passCustomer: true,
+      skipOnFail: true,
+    }),
+  },
+  {
     id: 'tpl_horn_send',
     category: 'notice',
     tier: 'easy',
+    forbiddenOnCalled: true,
     title: '全体放送 {}',
     hint: '鉄インゴット 25 / 回',
     create: () => ({
@@ -951,6 +1011,15 @@ export const PALETTE_TEMPLATES: PaletteTemplate[] = [
     tier: 'easy',
     title: 'ここで終わる',
     create: () => ({ id: nextBlockId(), kind: 'return_stmt' }),
+  },
+  {
+    id: 'tpl_throw_error',
+    category: 'control',
+    tier: 'all',
+    easyOnCalled: true,
+    title: 'エラーで止める {}',
+    hint: '呼び出し元に call_failed とメッセージを返す',
+    create: () => ({ id: nextBlockId(), kind: 'throw_error', message: strLit('引数が正しくありません') }),
   },
 
   // === 変数・リスト・辞書 ===

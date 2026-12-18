@@ -1,6 +1,9 @@
 import * as acorn from 'acorn'
 import { deepClone } from './ir'
 import {
+  ALLAY_CORP_HANDLE_RE,
+  ALLAY_FN_NAME_RE,
+  CALLED_FORBIDDEN_SERVICES,
   CRAFTER_FUEL,
   DEFAULT_LIMITS,
   HORN_ITEMS,
@@ -50,6 +53,12 @@ export interface SimulatedPaymentInput {
   decreeQuantity?: number
   decreeReward?: number
   decreeTitle?: string
+  // Allay (corp.called)
+  calledFn?: string
+  callerId?: string
+  callerName?: string
+  calledArgs?: Record<string, unknown>
+  calledNoCustomer?: boolean
   // Hopper イベント (offer.accepted / mandate.charged / mandate.ended)
   offerId?: string
   mandateReason?: 'completed' | 'shortfall' | 'defaulted' | 'customer' | 'corp'
@@ -98,6 +107,7 @@ export interface SimRunResult {
   payoutTotalG: number
   feeTotalG: number
   fuelUsed: Record<string, number>
+  returnValue?: unknown
 }
 
 export interface SimOfferRecord {
@@ -139,6 +149,7 @@ export interface SimulatorWorldState {
   eventBellReceipts: Record<string, number>
   payoutIdempotency: Record<string, { id: string; to: string; amount: number }>
   offerIdempotency: Record<string, { id: string }>
+  allayIdempotency: Record<string, unknown>
   offers: SimOfferRecord[]
   offerCount: number
   offersSentToday: number
@@ -228,6 +239,7 @@ export function createInitialWorldState(noFuel = false): SimulatorWorldState {
     eventBellReceipts: {},
     payoutIdempotency: {},
     offerIdempotency: {},
+    allayIdempotency: {},
     offers: [],
     offerCount: 0,
     offersSentToday: 0,
@@ -264,7 +276,7 @@ function compileModuleToRunner(source: string): (
   nozk: unknown,
   consoleObj: unknown,
   mathObj: unknown,
-) => Promise<void> {
+) => Promise<unknown> {
   const ast: any = acorn.parse(source, { ecmaVersion: 2023, sourceType: 'module' })
   let transformed = source
   const edits: Array<{ start: number; end: number; text: string }> = []
@@ -315,9 +327,9 @@ return __nozk_default__(__event__);`
     nz: unknown,
     con: unknown,
     m: unknown,
-  ) => Promise<void>
+  ) => Promise<unknown>
   return async (ev, nz, con, m) => {
-    await fn(ev, nz, con, m)
+    return await fn(ev, nz, con, m)
   }
 }
 
@@ -512,6 +524,30 @@ export function buildSimulatedEventPayload(
         },
       }
     }
+    case 'corp.called': {
+      const callId = eventId.startsWith('evt_') ? `call_${eventId.slice(4)}` : eventId
+      const hasCust = !input.calledNoCustomer
+      return {
+        effectiveAmount: 0,
+        hasCustomer: hasCust,
+        event: {
+          id: callId,
+          type: 'corp.called',
+          created,
+          fn: input.calledFn || 'add-points',
+          caller: {
+            id: input.callerId || 'sample-shop',
+            name: input.callerName || 'サンプル商店',
+          },
+          customer: hasCust ? { id: input.customerId, name: input.customerName } : null,
+          origin: {
+            type: 'terminal.paid',
+            by_customer: hasCust,
+          },
+          args: deepClone(input.calledArgs ?? { n: 12, item: 'DIAMOND', qty: 2 }),
+        },
+      }
+    }
     case 'offer.accepted':
     case 'mandate.charged':
     case 'mandate.ended': {
@@ -606,6 +642,7 @@ export async function runSimulatedPayment(
 ): Promise<{ world: SimulatorWorldState; result: SimRunResult }> {
   const next: SimulatorWorldState = deepClone(world)
   if (!next.offerIdempotency) next.offerIdempotency = {}
+  if (!next.allayIdempotency) next.allayIdempotency = {}
   if (!next.offers) next.offers = []
   if (!next.marketPrices) next.marketPrices = { ...DEFAULT_MARKET_PRICES }
   if (!next.marketLots) next.marketLots = createDefaultLots()
@@ -708,6 +745,14 @@ export async function runSimulatedPayment(
   let payoutTotalG = 0
   let feeTotalG = 0
   let callCount = 0
+  let allayCallsInRun = 0
+  const isKnownCustomer = (custId: string): boolean =>
+    Boolean(next.customerPaid[custId]) ||
+    SAMPLE_CUSTOMERS.some((c) => c.id === custId) ||
+    (hasCustomer && event.customer?.id === custId)
+  const isScoreboardEligible = (custId: string): boolean =>
+    Boolean(next.customerPaid[custId]) ||
+    (hasCustomer && event.customer?.id === custId && (evType !== 'corp.called' || Boolean(event.origin?.by_customer)))
   const declared = new Set(declaredServices)
 
   try {
@@ -746,6 +791,19 @@ export async function runSimulatedPayment(
       throw err
     }
     callCount++
+    if (svc === 'allay' && method === 'call') {
+      allayCallsInRun++
+      if (evType === 'corp.called') {
+        const err = new NozkRuntimeError('nested_call', '呼び出された関数から、他の法人の公開関数は呼び出せません')
+        calls.push({ method: fullMethod, argsJson: JSON.stringify(rawArgs), ok: false, code: err.code, resultPreview: '' })
+        throw err
+      }
+    }
+    if (evType === 'corp.called' && CALLED_FORBIDDEN_SERVICES.includes(svc)) {
+      const err = new NozkRuntimeError('not_declared', '呼び出された実行では、このサービスは使えません')
+      calls.push({ method: fullMethod, argsJson: JSON.stringify(rawArgs), ok: false, code: err.code, resultPreview: '' })
+      throw err
+    }
     const serialized = JSON.stringify(rawArgs) ?? 'null'
     if (encoder.encode(serialized).length > 64 * 1024) {
       const err = new NozkRuntimeError('too_large', '引数が64KBを超えています。')
@@ -1015,7 +1073,7 @@ export async function runSimulatedPayment(
             }
             const schema = env.attrs.find((a) => a.key === attr)
             if (!schema) throw new NozkRuntimeError('attr_not_found', `属性「${attr}」が定義されていません。`)
-            if (!next.customerPaid[customer]) throw new NozkRuntimeError('not_customer', '利用実績のない顧客です。')
+            if (!isScoreboardEligible(customer)) throw new NozkRuntimeError('not_customer', '利用実績のない顧客です。')
             if (value !== null) {
               if (schema.type === 'num' && (typeof value !== 'number' || !Number.isFinite(value))) {
                 throw new NozkRuntimeError('invalid_value', `属性「${schema.name}」には数値を指定してください。`)
@@ -1049,7 +1107,7 @@ export async function runSimulatedPayment(
             const schema = env.attrs.find((a) => a.key === attr)
             if (!schema) throw new NozkRuntimeError('attr_not_found', `属性「${attr}」が定義されていません。`)
             if (schema.type !== 'num') throw new NozkRuntimeError('invalid_value', '数値型の属性にのみ加算できます。')
-            if (!next.customerPaid[customer]) throw new NozkRuntimeError('not_customer', '利用実績のない顧客です。')
+            if (!isScoreboardEligible(customer)) throw new NozkRuntimeError('not_customer', '利用実績のない顧客です。')
             if (typeof by !== 'number' || !Number.isFinite(by)) {
               throw new NozkRuntimeError('invalid_value', '加算する数は数値を指定してください。')
             }
@@ -1432,6 +1490,92 @@ export async function runSimulatedPayment(
           }
         }),
     }),
+    allay: Object.freeze({
+      call: (params: { fn: string; args?: Record<string, unknown>; customer?: string | null; key: string }) =>
+        guardCall('allay', 'call', params, () => {
+          if (!params || typeof params !== 'object' || Array.isArray(params)) {
+            throw new NozkRuntimeError('bad_args', '引数の形が正しくありません')
+          }
+          if (typeof params.fn !== 'string' || params.fn.split('/').length !== 2) {
+            throw new NozkRuntimeError('bad_args', 'fn には「法人の識別名/公開関数の名前」を指定してください')
+          }
+          const [targetHandle, targetFn] = params.fn.split('/')
+          if (!ALLAY_CORP_HANDLE_RE.test(targetHandle) || !ALLAY_FN_NAME_RE.test(targetFn)) {
+            throw new NozkRuntimeError('bad_args', 'fn には「法人の識別名/公開関数の名前」を指定してください')
+          }
+          checkKey(params.key, 'bad_args')
+          const argsObj = params.args ?? {}
+          if (argsObj === null || typeof argsObj !== 'object' || Array.isArray(argsObj)) {
+            throw new NozkRuntimeError('bad_args', 'args には JSON にできるオブジェクトを指定してください')
+          }
+          const cust = params.customer ?? null
+          if (cust !== null && (typeof cust !== 'string' || cust === '')) {
+            throw new NozkRuntimeError('bad_args', 'customer には顧客 ID を文字列で指定してください')
+          }
+          const selfHandle = (env.corpHandle ?? '').trim()
+          if (!selfHandle || !ALLAY_CORP_HANDLE_RE.test(selfHandle)) {
+            throw new NozkRuntimeError('handle_required', '法人の識別名を設定してから呼び出してください')
+          }
+          if (targetHandle === selfHandle) {
+            throw new NozkRuntimeError('not_allowed', '自法人の公開関数は呼び出せません')
+          }
+          if (allayCallsInRun > DEFAULT_LIMITS.allay_calls_per_run) {
+            throw new NozkRuntimeError('call_limited', `1回の実行で呼べるのは ${DEFAULT_LIMITS.allay_calls_per_run} 回までです`)
+          }
+          if (Object.hasOwn(next.allayIdempotency, params.key)) {
+            const cached = deepClone(next.allayIdempotency[params.key])
+            feed.push({
+              kind: 'system',
+              text: `[Allay 再送スキップ] key="${params.key}" は実行済みのため前回の戻り値を返しました`,
+            })
+            return cached
+          }
+          const ep = (env.allayEndpoints ?? []).find((x) => x.fn === params.fn)
+          if (!ep) {
+            throw new NozkRuntimeError('fn_not_found', '公開関数がないか、停止中です')
+          }
+          if (ep.all === false) {
+            throw new NozkRuntimeError('not_allowed', '公開関数の［許可する法人］に入っていません')
+          }
+          if (cust !== null && !isKnownCustomer(cust)) {
+            throw new NozkRuntimeError('not_customer', '呼び出した法人の顧客 ID ではありません')
+          }
+          const byCustomerOrigin =
+            hasCustomer &&
+            (evType === 'terminal.paid' || evType === 'shop.purchased' || evType === 'form.submitted' || evType === 'menu.clicked') &&
+            cust === event.customer?.id
+          if (ep.byCustomerOnly && !byCustomerOrigin) {
+            throw new NozkRuntimeError('not_allowed', 'この公開関数は、顧客の操作で始まった呼び出しだけを受け付けます')
+          }
+          const fee = Math.max(0, Math.floor(Number(ep.fee) || 0))
+          if (fee > 0 && next.corpBalanceG < fee) {
+            throw new NozkRuntimeError('insufficient_funds', '法人口座の残高が料金に満たないため呼び出せません')
+          }
+          const refund = consumeFuel('COAL', SERVICES.allay.unitsPerUse, 'Allay')
+          try {
+            let parsedResult: unknown = null
+            try {
+              parsedResult = ep.resultJson.trim() === '' ? null : JSON.parse(ep.resultJson)
+            } catch {
+              parsedResult = ep.resultJson
+            }
+            if (fee > 0) {
+              next.corpBalanceG -= fee
+              feeTotalG += fee
+            }
+            next.allayIdempotency[params.key] = deepClone(parsedResult)
+            feed.push({
+              kind: 'offer',
+              text: `[Allay 呼び出し] ${params.fn} → ${JSON.stringify(parsedResult)}`,
+              subtext: `引数: ${JSON.stringify(argsObj)}${fee > 0 ? ` / 料金 ${fee}G` : ''}`,
+            })
+            return deepClone(parsedResult)
+          } catch (e) {
+            refund()
+            throw e
+          }
+        }),
+    }),
   })
 
   const consoleProxy = {
@@ -1452,10 +1596,17 @@ export async function runSimulatedPayment(
   let status: 'ok' | 'killed' | 'error' = 'ok'
   let errorCode: string | null = null
   let errorMessage: string | null = null
+  let returnValue: unknown = undefined
 
   try {
     const runner = compileModuleToRunner(source)
-    await runner(event, nozk, consoleProxy, mathProxy)
+    returnValue = await runner(event, nozk, consoleProxy, mathProxy)
+    if (returnValue !== undefined) {
+      feed.push({
+        kind: 'menu',
+        text: `[戻り値] ${JSON.stringify(returnValue)}`,
+      })
+    }
   } catch (err: any) {
     errorCode = typeof err?.code === 'string' ? err.code : 'error'
     errorMessage = err?.message ?? String(err)
@@ -1482,6 +1633,7 @@ export async function runSimulatedPayment(
     payoutTotalG,
     feeTotalG,
     fuelUsed,
+    ...(returnValue !== undefined ? { returnValue: deepClone(returnValue) } : {}),
   }
   next.history = [res, ...next.history].slice(0, 50)
   return { world: next, result: res }

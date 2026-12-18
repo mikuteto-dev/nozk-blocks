@@ -6,6 +6,7 @@ import { evField, inspectAndOptimizeIR, nextBlockId, numLit, strLit, type BlockP
 import { DEFAULT_SHOP_ENV, type ShopHornTemplate } from '../src/core/nozkSpec'
 import { analyzeNozkCode } from '../src/core/linter'
 import { findStaleReads } from '../src/core/staleReads'
+import { fitWidth } from '../src/components/textWidth'
 
 const TEST_HORN_TEMPLATES: ShopHornTemplate[] = [
   { key: 'gold_member', text: '{name}様がゴールド会員に昇格しました！（累計 {total}G）', vars: { name: 'player', total: 'num' } },
@@ -839,6 +840,81 @@ export default async function (event) {
   }
 }`,
       },
+      {
+        name: 'allay caller (nozk.allay.call with args & customer & return binding)',
+        js: `export default async function (event) {
+  const pt = Math.min(Math.floor(event.amount / 100), 50)
+  if (pt < 1) return
+  const total = await nozk.allay.call({
+    fn: "sample-mall/add-points",
+    args: { n: pt },
+    customer: event.customer.id,
+    key: event.id,
+  })
+  console.log(event.customer.name, total)
+}`,
+      },
+      {
+        name: 'allay caller wrapped in safe try with bindVar',
+        js: `export default async function (event) {
+  let total = null
+  try {
+    total = await nozk.allay.call({
+      fn: "sample-mall/add-points",
+      args: { n: 12 },
+      customer: event.customer.id,
+      key: event.id,
+    })
+  } catch (e) {
+    if (e.code === "fuel_empty" || e.code === "unavailable") throw e
+    console.log("allay skipped:", e.code, e.message)
+  }
+  console.log(total)
+}`,
+      },
+      {
+        name: 'allay corp.called console starter template',
+        expectedTrigger: 'corp.called',
+        js: `/** @param {CorpCalledEvent} event */
+export default async function (event) {
+  console.log(event.caller.name, event.args)
+  return { caller: event.caller.id, args: event.args }
+}`,
+      },
+      {
+        name: 'allay corp.called add-points with Number.isInteger, throw Error, and return chest.incr',
+        expectedTrigger: 'corp.called',
+        js: `export default async function (event) {
+  const n = event.args.n
+  if (!Number.isInteger(n) || n < 1 || n > 50) throw new Error("1回に加算できるのは1〜50ptです")
+  return await nozk.chest.incr("points:" + event.customer.id, n)
+}`,
+      },
+      {
+        name: 'allay corp.called stock reservation with destructured event.args & rollback',
+        expectedTrigger: 'corp.called',
+        js: `export default async function (event) {
+  const { item, qty } = event.args
+  if (!Number.isInteger(qty) || qty < 1) throw new Error("個数を指定してください")
+  const left = await nozk.chest.incr("stock:" + item, -qty)
+  if (left < 0) {
+    await nozk.chest.incr("stock:" + item, qty)
+    throw new Error("在庫が足りません")
+  }
+  await nozk.chest.set("order:" + event.id, { from: event.caller.name, item, qty })
+  return { order: event.id, left }
+}`,
+      },
+      {
+        name: 'allay corp.called caller counter & stock lookup',
+        expectedTrigger: 'corp.called',
+        js: `export default async function (event) {
+  const day = event.created.slice(0, 10)
+  const used = await nozk.chest.incr("calls:" + event.caller.id + ":" + day, 1)
+  console.log(event.caller.name, used)
+  return (await nozk.chest.get("stock:" + event.args.item)) ?? 0
+}`,
+      },
     ]
 
     for (const r of recipes) {
@@ -1056,6 +1132,105 @@ export default async function (event) {
 }`)
     expect(await runBackgroundDryRun()).toEqual([])
     expect(studioState.dryRunFindings).toEqual([])
+  })
+
+  it('validates Allay linter rules (allay_try, called_services, key, coal fuel) and simulates caller + corp.called execution', async () => {
+    // 1. Unwrapped allay.call -> allay_try risk; wrapped -> clean; fuel = 0.1 + 1.0 = 1.1 Coal
+    const unwrapped = analyzeNozkCode(`export default async function (event) {
+  await nozk.allay.call({ fn: "sample-mall/add-points", args: { n: 5 }, key: event.id })
+}`)
+    expect(unwrapped.findings.some((f) => f.rule === 'allay_try' && f.severity === 'risk')).toBe(true)
+    const coalTotal = unwrapped.costs.filter((c) => c.itemJa === '石炭').reduce((s, c) => s + c.itemUnits, 0)
+    expect(Number(coalTotal.toFixed(4))).toBe(1.1)
+
+    const wrappedNoKey = analyzeNozkCode(`export default async function (event) {
+  try {
+    await nozk.allay.call({ fn: "sample-mall/add-points" })
+  } catch (e) {
+    console.log(e.code)
+  }
+}`)
+    expect(wrappedNoKey.findings.some((f) => f.rule === 'allay_try')).toBe(false)
+    expect(wrappedNoKey.findings.some((f) => f.rule === 'key')).toBe(true)
+
+    // 2. corp.called forbids payouts / horn / offers / allay
+    for (const badCall of [
+      'await nozk.payouts.create({ to: event.customer.id, amount: 10, key: event.id })',
+      'await nozk.offers.create({ to: event.customer.id, name: "x", mandate: { amount: 10, every: "month", total: 30, cancelable: true }, key: event.id })',
+      'try { await nozk.allay.call({ fn: "other-corp/fn", key: event.id }) } catch (e) { console.log(e) }',
+    ]) {
+      const res = analyzeNozkCode(`export default async function (event) { ${badCall} }`, undefined, {
+        trigger: 'corp.called',
+      })
+      expect(res.findings.some((f) => f.rule === 'called_services' && f.severity === 'error')).toBe(true)
+    }
+
+    // 3. Simulate caller (nozk.allay.call) + idempotency
+    const callerCode = `export default async function (event) {
+  const total = await nozk.allay.call({
+    fn: "sample-mall/add-points",
+    args: { n: 12 },
+    customer: event.customer.id,
+    key: event.id,
+  })
+  console.log("total=" + total)
+}`
+    let world = createInitialWorldState()
+    const base = { customerId: 'cus_01_miner', customerName: 'Taro_MC', terminalId: '1', terminalName: '本店', amount: 500 }
+    const c1 = await runSimulatedPayment(callerCode, ['allay'], DEFAULT_SHOP_ENV, world, { ...base, eventId: 'evt_a11a70000001' })
+    expect(c1.result.status).toBe('ok')
+    expect(c1.result.logs).toEqual(['total=120'])
+    expect(c1.result.fuelUsed.COAL).toBeCloseTo(1.1)
+
+    const c2 = await runSimulatedPayment(callerCode, ['allay'], DEFAULT_SHOP_ENV, c1.world, { ...base, eventId: 'evt_a11a70000001' })
+    expect(c2.result.status).toBe('ok')
+    expect(c2.result.logs).toEqual(['total=120'])
+    expect(c2.result.fuelUsed.COAL).toBeCloseTo(0.1) // no duplicate Allay send fuel on idempotent replay
+
+    // 4. Simulate corp.called callee (valid args -> return value; invalid args -> error; nested allay.call -> nested_call)
+    const calleeCode = `export default async function (event) {
+  const n = event.args.n
+  if (!Number.isInteger(n) || n < 1 || n > 50) throw new Error("1回に加算できるのは1〜50ptです")
+  return await nozk.chest.incr("points:" + event.customer.id, n)
+}`
+    const okCall = await runSimulatedPayment(calleeCode, ['chest'], DEFAULT_SHOP_ENV, createInitialWorldState(), {
+      ...base,
+      eventType: 'corp.called',
+      calledFn: 'add-points',
+      calledArgs: { n: 15 },
+    })
+    expect(okCall.result.status).toBe('ok')
+    expect(okCall.result.returnValue).toBe(15)
+
+    const badArgsCall = await runSimulatedPayment(calleeCode, ['chest'], DEFAULT_SHOP_ENV, okCall.world, {
+      ...base,
+      eventType: 'corp.called',
+      calledFn: 'add-points',
+      calledArgs: { n: 999 },
+    })
+    expect(badArgsCall.result.status).toBe('error')
+    expect(badArgsCall.result.errorMessage).toContain('1〜50pt')
+
+    const nestedCall = await runSimulatedPayment(callerCode, ['allay'], DEFAULT_SHOP_ENV, createInitialWorldState(), {
+      ...base,
+      eventType: 'corp.called',
+    })
+    expect(nestedCall.result.status).toBe('error')
+    expect(nestedCall.result.errorCode).toBe('nested_call')
+  })
+
+  it('grows input fitWidth linearly with long Japanese/ASCII strings without premature clamping', () => {
+    const px = (s: string) => Number.parseInt(s, 10)
+    const shortJp = px(fitWidth('こんにちは', 14))
+    const longJp = px(fitWidth('お買い上げありがとうございます！またのご来店を心よりお待ちしております！', 14))
+    expect(longJp).toBeGreaterThan(450)
+    expect(longJp).toBeGreaterThan(shortJp * 5)
+
+    // Inline pill inputs include border-box padding+border (+16px over standard)
+    expect(px(fitWidth('points', 20, { inline: true })) - px(fitWidth('points', 20))).toBe(16)
+
+    // Empty string uses placeholder width so placeholder text is not clipped
+    expect(px(fitWidth('', 30, { placeholder: '例: 来店ポイント' }))).toBeGreaterThan(80)
   })
 })
 

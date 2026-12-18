@@ -316,8 +316,14 @@ function createVarFromSlot() {
 }
 const childPath = (...keys: Array<string | number>) => (props.path ? [...props.path, ...keys] : undefined)
 
-function textWidth(s: string, min: number, max: number): string {
-  return fitWidth(s, min, max)
+function textWidth(s: string, min: number): string {
+  return fitWidth(s, min)
+}
+function inlineWidth(s: string, min: number): string {
+  return fitWidth(s, min, { inline: true })
+}
+function varWidth(s: string, min: number): string {
+  return fitWidth(s, min, { weight: 600, pad: 12 })
 }
 
 function onPointerDown(ev: PointerEvent) {
@@ -395,6 +401,10 @@ function menuLabel(e: ExprNode, fallback: string): string {
       return e.op === '%' ? '□ を □ で割った余り' : `□ ${OP_LABEL[e.op]} □`
     case 'parse_int':
       return '□ を整数にする'
+    case 'is_integer':
+      return '□ が整数'
+    case 'arg_field':
+      return '引数 □'
     case 'unary':
       return e.op === '!' ? '◇ ではない' : '− □'
     case 'math_fn':
@@ -472,7 +482,7 @@ function removeValue() {
         v-else-if="expr.kind === 'num_lit'"
         type="text"
         class="lit-input num"
-        :style="{ width: textWidth(numDraft ?? String(expr.value), 14, 120) }"
+        :style="{ width: fitWidth(numDraft ?? String(expr.value), 14, { tabular: true }) }"
         :value="numDraft ?? expr.value"
         @pointerdown.stop
         @focus="onNumberFocus"
@@ -483,7 +493,7 @@ function removeValue() {
         v-else-if="expr.kind === 'str_lit'"
         type="text"
         class="lit-input"
-        :style="{ width: textWidth(expr.value, 14, 300) }"
+        :style="{ width: textWidth(expr.value, 14) }"
         :value="expr.value"
         @pointerdown.stop
         @focus="litFocused = true"
@@ -527,7 +537,7 @@ function removeValue() {
         type="text"
         class="lit lit-inline"
         :disabled="readonly"
-        :style="{ width: textWidth(expr.key, 24, 120) }"
+        :style="{ width: inlineWidth(expr.key, 38) }"
         :value="expr.key"
         @pointerdown.stop
         @input="patch({ key: ($event.target as HTMLInputElement).value }, true)"
@@ -538,6 +548,19 @@ function removeValue() {
         :options="FORM_SUB_OPTS"
         :disabled="readonly"
         @change="onFormSubChange"
+      />
+    </template>
+
+    <template v-else-if="expr.kind === 'arg_field'">
+      <span class="rp-t">引数</span>
+      <input
+        type="text"
+        class="lit lit-inline"
+        :disabled="readonly"
+        :style="{ width: inlineWidth(expr.key, 34) }"
+        :value="expr.key"
+        @pointerdown.stop
+        @input="patch({ key: ($event.target as HTMLInputElement).value }, true)"
       />
     </template>
 
@@ -583,7 +606,7 @@ function removeValue() {
         v-else
         type="text"
         class="lit lit-inline"
-        :style="{ width: textWidth(expr.name, 24, 160) }"
+        :style="{ width: inlineWidth(expr.name, 38) }"
         :value="expr.name"
         @pointerdown.stop
         @input="patch({ name: ($event.target as HTMLInputElement).value }, true)"
@@ -621,7 +644,7 @@ function removeValue() {
         v-else
         type="text"
         class="var-input"
-        :style="{ width: textWidth(expr.name, 24, 160) }"
+        :style="{ width: varWidth(expr.name, 24) }"
         :value="expr.name"
         @pointerdown.stop
         @input="emit('update', { kind: 'var_ref', name: ($event.target as HTMLInputElement).value }, true)"
@@ -648,7 +671,7 @@ function removeValue() {
           v-else
           type="text"
           class="lit lit-inline"
-          :style="{ width: textWidth(en.key, 20, 110) }"
+          :style="{ width: inlineWidth(en.key, 34) }"
           :value="en.key"
           @pointerdown.stop
           @input="patchObjEntryKey(idx, ($event.target as HTMLInputElement).value)"
@@ -671,7 +694,7 @@ function removeValue() {
         v-else
         type="text"
         class="lit lit-inline"
-        :style="{ width: textWidth(expr.prop, 20, 120) }"
+        :style="{ width: inlineWidth(expr.prop, 34) }"
         :value="expr.prop"
         @pointerdown.stop
         @input="patch({ prop: ($event.target as HTMLInputElement).value }, true)"
@@ -686,7 +709,7 @@ function removeValue() {
         v-else
         type="text"
         class="var-input"
-        :style="{ width: textWidth(expr.itemVar, 16, 80) }"
+        :style="{ width: varWidth(expr.itemVar, 18) }"
         :value="expr.itemVar"
         @pointerdown.stop
         @input="patch({ itemVar: ($event.target as HTMLInputElement).value }, true)"
@@ -703,7 +726,7 @@ function removeValue() {
         v-else
         type="text"
         class="var-input"
-        :style="{ width: textWidth(expr.itemVar, 16, 80) }"
+        :style="{ width: varWidth(expr.itemVar, 18) }"
         :value="expr.itemVar"
         @pointerdown.stop
         @input="patch({ itemVar: ($event.target as HTMLInputElement).value }, true)"
@@ -747,6 +770,11 @@ function removeValue() {
       <span class="rp-t">で区切る</span>
     </template>
 
+    <template v-else-if="expr.kind === 'is_integer'">
+      <ExprSlot :expr="expr.value" :insideStamp="insideStamp" :readonly="readonly" :path="childPath('value')" @update="(v, d) => patch({ value: v }, d)" />
+      <span class="rp-t">が整数</span>
+    </template>
+
     <template v-else-if="expr.kind === 'parse_int'">
       <ExprSlot :expr="expr.text" accept="text" :insideStamp="insideStamp" :readonly="readonly" :path="childPath('text')" @update="(v, d) => patch({ text: v }, d)" />
       <span class="rp-t">を</span>
@@ -762,7 +790,7 @@ function removeValue() {
     <template v-else-if="expr.kind === 'list_get'">
       <span class="rp-t">リスト</span>
       <DropDown v-if="declaredLists.length > 0 || readonly" :value="expr.name" :options="listOpts(expr.name)" :disabled="readonly" @change="onListPick" />
-      <input v-else type="text" class="var-input" :style="{ width: textWidth(expr.name, 24, 120) }" :value="expr.name" @pointerdown.stop @input="patch({ name: ($event.target as HTMLInputElement).value }, true)" />
+      <input v-else type="text" class="var-input" :style="{ width: varWidth(expr.name, 24) }" :value="expr.name" @pointerdown.stop @input="patch({ name: ($event.target as HTMLInputElement).value }, true)" />
       <span class="rp-t">の</span>
       <ExprSlot :expr="expr.index" accept="num" :insideStamp="insideStamp" :readonly="readonly" :path="childPath('index')" @update="(v, d) => patch({ index: v }, d)" />
       <span class="rp-t">番目</span>
@@ -771,7 +799,7 @@ function removeValue() {
     <template v-else-if="expr.kind === 'list_index_of'">
       <span class="rp-t">リスト</span>
       <DropDown v-if="declaredLists.length > 0 || readonly" :value="expr.name" :options="listOpts(expr.name)" :disabled="readonly" @change="onListPick" />
-      <input v-else type="text" class="var-input" :style="{ width: textWidth(expr.name, 24, 120) }" :value="expr.name" @pointerdown.stop @input="patch({ name: ($event.target as HTMLInputElement).value }, true)" />
+      <input v-else type="text" class="var-input" :style="{ width: varWidth(expr.name, 24) }" :value="expr.name" @pointerdown.stop @input="patch({ name: ($event.target as HTMLInputElement).value }, true)" />
       <span class="rp-t">中の</span>
       <ExprSlot :expr="expr.item" :insideStamp="insideStamp" :readonly="readonly" :path="childPath('item')" @update="(v, d) => patch({ item: v }, d)" />
       <span class="rp-t">の場所</span>
@@ -780,14 +808,14 @@ function removeValue() {
     <template v-else-if="expr.kind === 'list_length'">
       <span class="rp-t">リスト</span>
       <DropDown v-if="declaredLists.length > 0 || readonly" :value="expr.name" :options="listOpts(expr.name)" :disabled="readonly" @change="onListPick" />
-      <input v-else type="text" class="var-input" :style="{ width: textWidth(expr.name, 24, 120) }" :value="expr.name" @pointerdown.stop @input="patch({ name: ($event.target as HTMLInputElement).value }, true)" />
+      <input v-else type="text" class="var-input" :style="{ width: varWidth(expr.name, 24) }" :value="expr.name" @pointerdown.stop @input="patch({ name: ($event.target as HTMLInputElement).value }, true)" />
       <span class="rp-t">の長さ</span>
     </template>
 
     <template v-else-if="expr.kind === 'list_contains'">
       <span class="rp-t">リスト</span>
       <DropDown v-if="declaredLists.length > 0 || readonly" :value="expr.name" :options="listOpts(expr.name)" :disabled="readonly" @change="onListPick" />
-      <input v-else type="text" class="var-input" :style="{ width: textWidth(expr.name, 24, 120) }" :value="expr.name" @pointerdown.stop @input="patch({ name: ($event.target as HTMLInputElement).value }, true)" />
+      <input v-else type="text" class="var-input" :style="{ width: varWidth(expr.name, 24) }" :value="expr.name" @pointerdown.stop @input="patch({ name: ($event.target as HTMLInputElement).value }, true)" />
       <span class="rp-t">に</span>
       <ExprSlot :expr="expr.item" :insideStamp="insideStamp" :readonly="readonly" :path="childPath('item')" @update="(v, d) => patch({ item: v }, d)" />
       <span class="rp-t">が含まれる</span>
@@ -916,7 +944,7 @@ function removeValue() {
         type="text"
         class="lit lit-inline mono"
         spellcheck="false"
-        :style="{ width: fitWidth(expr.code, 60, 320, { mono: true, size: 12 }) }"
+        :style="{ width: fitWidth(expr.code, 60, { mono: true, size: 12, inline: true }) }"
         :value="expr.code"
         @pointerdown.stop
         @input="emit('update', { kind: 'raw_js_expr', code: ($event.target as HTMLInputElement).value }, true)"

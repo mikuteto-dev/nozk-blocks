@@ -63,6 +63,9 @@ const EVENT_SUB_OBJS = new Set([
   'offer',
   'mandate',
   'charge',
+  'caller',
+  'origin',
+  'args',
 ])
 
 function shadowVarInCtx(ctx: DecompCtx, varName: string): DecompCtx {
@@ -312,6 +315,8 @@ const DIRECT_EVENT_FIELDS: Record<string, EventFieldKind> = {
   charged_total: 'charged_total',
   remaining: 'mandate_remaining',
   reason: 'mandate_reason',
+  fn: 'called_fn',
+  args: 'called_args',
 }
 
 const SUB_OBJ_EVENT_FIELDS: Record<string, Record<string, EventFieldKind>> = {
@@ -334,6 +339,8 @@ const SUB_OBJ_EVENT_FIELDS: Record<string, Record<string, EventFieldKind>> = {
     cap: 'decree_cap',
     source: 'decree_source',
   },
+  caller: { id: 'caller_id', name: 'caller_name' },
+  origin: { type: 'origin_type', by_customer: 'origin_by_customer' },
   offer: { id: 'offer_id', name: 'offer_name' },
   mandate: {
     id: 'mandate_id',
@@ -452,6 +459,20 @@ function liftExpr(node: any, ctx: DecompCtx): ExprNode {
     }
   }
 
+  // Number.isInteger(val)
+  if (
+    node.type === 'CallExpression' &&
+    node.arguments.length === 1 &&
+    node.arguments[0] &&
+    node.arguments[0].type !== 'SpreadElement' &&
+    node.callee?.type === 'MemberExpression' &&
+    node.callee.object?.type === 'Identifier' &&
+    node.callee.object.name === 'Number' &&
+    propName(node.callee) === 'isInteger'
+  ) {
+    return { kind: 'is_integer', value: liftExpr(node.arguments[0], ctx) }
+  }
+
   // parseInt(str, radix?) / Number.parseInt(str, radix?)
   if (
     node.type === 'CallExpression' &&
@@ -559,6 +580,9 @@ function liftExpr(node: any, ctx: DecompCtx): ExprNode {
     if (subKind && prop) {
       if (subKind === 'fields') {
         return { kind: 'form_field', key: prop }
+      }
+      if (subKind === 'args') {
+        return { kind: 'arg_field', key: prop }
       }
       const mapped = SUB_OBJ_EVENT_FIELDS[subKind]?.[prop]
       if (mapped) return evField(mapped)
@@ -1072,6 +1096,76 @@ function matchMenuOpenNode(
   }
 }
 
+function matchAllayCallNode(
+  nz: { svc: string; method: string; args: any[] },
+  skipOnFail: boolean,
+  bindVar: string | undefined,
+  ctx: DecompCtx,
+  comment?: string,
+): StmtNode | null {
+  if (nz.svc !== 'allay' || nz.method !== 'call' || nz.args.length !== 1 || nz.args[0]?.type !== 'ObjectExpression') {
+    return null
+  }
+  let fnNode: any = null
+  let argsNode: any = null
+  let custNode: any = null
+  let keyNode: any = null
+  for (const p of nz.args[0].properties) {
+    const k = objKeyName(p)
+    if (k === 'fn') fnNode = p.value
+    else if (k === 'args') argsNode = p.value
+    else if (k === 'customer') custNode = p.value
+    else if (k === 'key') keyNode = p.value
+    else return null
+  }
+  if (!fnNode || !keyNode) return null
+  const keyInfo = extractIdempKeySuffix(keyNode, ctx)
+  if (!keyInfo) return null
+
+  const argsEntries: Array<{ key: string; value: ExprNode }> = []
+  if (argsNode) {
+    if (argsNode.type !== 'ObjectExpression') return null
+    for (const ap of argsNode.properties) {
+      const ak = objKeyName(ap)
+      if (!ak) return null
+      argsEntries.push({ key: ak, value: liftExpr(ap.value, ctx) })
+    }
+  }
+
+  let passCustomer = false
+  let customCustomer: ExprNode | undefined
+  if (custNode && !(custNode.type === 'Literal' && custNode.value === null)) {
+    passCustomer = true
+    if (!isCustomerIdNode(custNode, ctx)) {
+      customCustomer = liftExpr(custNode, ctx)
+    }
+  }
+
+  return {
+    id: nextBlockId(),
+    kind: 'allay_call',
+    fn: liftExpr(fnNode, ctx),
+    argsEntries,
+    passCustomer,
+    ...(customCustomer ? { customCustomer } : {}),
+    ...(keyInfo.keySuffix ? { keySuffix: keyInfo.keySuffix } : {}),
+    skipOnFail,
+    ...(bindVar ? { bindVar } : {}),
+    ...(comment ? { comment } : {}),
+  }
+}
+
+function isAllaySafeCatch(catchStmts: any[], errVar: string): boolean {
+  if (catchStmts.length < 1 || catchStmts.length > 2) return false
+  const first = catchStmts[0]
+  if (first?.type !== 'IfStatement') return false
+  const cons = first.consequent?.type === 'BlockStatement' ? first.consequent.body[0] : first.consequent
+  if (cons?.type !== 'ThrowStatement' || cons.argument?.type !== 'Identifier' || cons.argument.name !== errVar) {
+    return false
+  }
+  return true
+}
+
 function matchPercentFormula(
   expr: any,
   ctx: DecompCtx,
@@ -1204,6 +1298,40 @@ function liftStmtList(stmts: any[], ctx: DecompCtx): StmtNode[] {
     if (s.type === 'VariableDeclaration' && s.declarations.length === 1) {
       const decl = s.declarations[0]
 
+      // let <v> = null; try { <v> = await nozk.allay.call(...) } catch (e) { ... }
+      if (
+        s.kind === 'let' &&
+        decl.id?.type === 'Identifier' &&
+        (!decl.init || (decl.init.type === 'Literal' && decl.init.value === null)) &&
+        i + 1 < stmts.length &&
+        stmts[i + 1].type === 'TryStatement' &&
+        stmts[i + 1].handler &&
+        !stmts[i + 1].finalizer
+      ) {
+        const tryNode = stmts[i + 1]
+        const tBody = tryNode.block.body
+        const cParam = tryNode.handler.param?.type === 'Identifier' ? tryNode.handler.param.name : 'e'
+        if (
+          tBody.length === 1 &&
+          tBody[0].type === 'ExpressionStatement' &&
+          tBody[0].expression?.type === 'AssignmentExpression' &&
+          tBody[0].expression.operator === '=' &&
+          tBody[0].expression.left?.type === 'Identifier' &&
+          tBody[0].expression.left.name === decl.id.name &&
+          isAllaySafeCatch(tryNode.handler.body.body, cParam)
+        ) {
+          const nz = matchNozkCall(tBody[0].expression.right)
+          if (nz?.svc === 'allay' && nz.method === 'call') {
+            const allayStmt = matchAllayCallNode(nz, true, decl.id.name, ctx, comment)
+            if (allayStmt) {
+              out.push(allayStmt)
+              i += 2
+              continue
+            }
+          }
+        }
+      }
+
       // Destructuring of event or event.customer or event.<subObj>
       if (decl.id?.type === 'ObjectPattern' && s.kind === 'const') {
         const fromEvent = ctx.evName && decl.init?.type === 'Identifier' && decl.init.name === ctx.evName
@@ -1221,7 +1349,7 @@ function liftStmtList(stmts: any[], ctx: DecompCtx): StmtNode[] {
               allMapped = false
               break
             }
-            if (fromSub && fromSub !== 'fields' && !SUB_OBJ_EVENT_FIELDS[fromSub]?.[k]) {
+            if (fromSub && fromSub !== 'fields' && fromSub !== 'args' && !SUB_OBJ_EVENT_FIELDS[fromSub]?.[k]) {
               allMapped = false
               break
             }
@@ -1237,6 +1365,8 @@ function liftStmtList(stmts: any[], ctx: DecompCtx): StmtNode[] {
                 ctx.cidAliases.add(local)
               } else if (fromSub === 'fields') {
                 ctx.eventFieldAliases.set(local, { kind: 'form_field', key: k })
+              } else if (fromSub === 'args') {
+                ctx.eventFieldAliases.set(local, { kind: 'arg_field', key: k })
               } else if (fromSub && SUB_OBJ_EVENT_FIELDS[fromSub]?.[k]) {
                 ctx.eventFieldAliases.set(local, evField(SUB_OBJ_EVENT_FIELDS[fromSub][k]))
               }
@@ -1440,6 +1570,14 @@ function liftStmtList(stmts: any[], ctx: DecompCtx): StmtNode[] {
             const menuStmt = matchMenuOpenNode(nzCall, false, vName, ctx, comment)
             if (menuStmt) {
               out.push(menuStmt)
+              i++
+              continue
+            }
+          }
+          if (nzCall.svc === 'allay' && nzCall.method === 'call') {
+            const allayStmt = matchAllayCallNode(nzCall, false, vName, ctx, comment)
+            if (allayStmt) {
+              out.push(allayStmt)
               i++
               continue
             }
@@ -2001,6 +2139,14 @@ function liftStmtList(stmts: any[], ctx: DecompCtx): StmtNode[] {
             continue
           }
         }
+        if (nz.svc === 'allay' && nz.method === 'call') {
+          const allayStmt = matchAllayCallNode(nz, false, undefined, ctx, comment)
+          if (allayStmt) {
+            out.push(allayStmt)
+            i++
+            continue
+          }
+        }
         if (nz.svc === 'attrs' && nz.method === 'set' && nz.args.length >= 3 && nz.args[1]?.type === 'Literal') {
           const attrKey = String(nz.args[1].value)
           const isDef = isCustomerIdNode(nz.args[0], ctx)
@@ -2041,9 +2187,74 @@ function liftStmtList(stmts: any[], ctx: DecompCtx): StmtNode[] {
       }
     }
 
-    // 3. Return / Continue / Break
-    if (s.type === 'ReturnStatement' && !s.argument) {
-      out.push({ id: nextBlockId(), kind: 'return_stmt', ...(comment ? { comment } : {}) })
+    // 3. Return / Throw / Continue / Break
+    if (s.type === 'ReturnStatement') {
+      if (!s.argument) {
+        out.push({ id: nextBlockId(), kind: 'return_stmt', ...(comment ? { comment } : {}) })
+        i++
+        continue
+      }
+      const nzRet = matchNozkCall(s.argument)
+      if (nzRet?.svc === 'chest' && nzRet.method === 'incr' && nzRet.args.length >= 1) {
+        const kc = classifyChestKeyNode(nzRet.args[0], ctx)
+        const deltaExpr = nzRet.args[1] ? liftExpr(nzRet.args[1], ctx) : numLit(1)
+        if (kc) {
+          invalidateForwardedByKey(ctx, `${kc.scope === 'customer' ? 'cust' : 'shop'}:${kc.name}`)
+          out.push({
+            id: nextBlockId(),
+            kind: 'record_incr',
+            scope: kc.scope,
+            name: kc.name,
+            delta: deltaExpr,
+            ...(comment ? { comment } : {}),
+          })
+          out.push({
+            id: nextBlockId(),
+            kind: 'return_stmt',
+            value: { kind: 'record_get', scope: kc.scope, name: kc.name },
+          })
+        } else {
+          invalidateForwardedByKey(ctx, 'chest:*')
+          out.push({
+            id: nextBlockId(),
+            kind: 'chest_raw_incr',
+            key: liftExpr(nzRet.args[0], ctx),
+            delta: deltaExpr,
+            bindVar: 'result',
+            ...(comment ? { comment } : {}),
+          })
+          out.push({
+            id: nextBlockId(),
+            kind: 'return_stmt',
+            value: { kind: 'var_ref', name: 'result' },
+          })
+        }
+        i++
+        continue
+      }
+      out.push({
+        id: nextBlockId(),
+        kind: 'return_stmt',
+        value: liftExpr(s.argument, ctx),
+        ...(comment ? { comment } : {}),
+      })
+      i++
+      continue
+    }
+    if (
+      s.type === 'ThrowStatement' &&
+      (s.argument?.type === 'NewExpression' || s.argument?.type === 'CallExpression') &&
+      s.argument.callee?.type === 'Identifier' &&
+      s.argument.callee.name === 'Error' &&
+      s.argument.arguments.length <= 1 &&
+      (!s.argument.arguments[0] || s.argument.arguments[0].type !== 'SpreadElement')
+    ) {
+      out.push({
+        id: nextBlockId(),
+        kind: 'throw_error',
+        message: s.argument.arguments[0] ? liftExpr(s.argument.arguments[0], ctx) : strLit(''),
+        ...(comment ? { comment } : {}),
+      })
       i++
       continue
     }
@@ -2110,6 +2321,14 @@ function liftStmtList(stmts: any[], ctx: DecompCtx): StmtNode[] {
           const menuStmt = matchMenuOpenNode(nz, true, undefined, ctx, comment)
           if (menuStmt) {
             out.push(menuStmt)
+            i++
+            continue
+          }
+        }
+        if (nz?.svc === 'allay' && nz.method === 'call' && isAllaySafeCatch(catchStmts, catchParam)) {
+          const allayStmt = matchAllayCallNode(nz, true, undefined, ctx, comment)
+          if (allayStmt) {
+            out.push(allayStmt)
             i++
             continue
           }
@@ -2340,6 +2559,7 @@ const JSDOC_TO_TRIGGER: Record<string, TriggerType> = {
   MenuClickedEvent: 'menu.clicked',
   AuctionListedEvent: 'auction.listed',
   DecreeIssuedEvent: 'decree.issued',
+  CorpCalledEvent: 'corp.called',
 }
 
 function inferTriggerFromSource(
@@ -2369,6 +2589,9 @@ function inferTriggerFromSource(
       if (Array.isArray(v)) for (const x of v) stack.push(x)
       else if (v && typeof v === 'object' && typeof v.type === 'string') stack.push(v)
     }
+  }
+  if (seenProps.has('caller') || seenProps.has('args') || seenProps.has('origin') || seenProps.has('fn')) {
+    return 'corp.called'
   }
   if (seenProps.has('decree')) return 'decree.issued'
   if (seenProps.has('lot')) return 'auction.listed'

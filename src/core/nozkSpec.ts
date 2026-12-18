@@ -1,6 +1,6 @@
 import { COMMON_MC_ITEM_KEYS, MC_ITEMS } from './mcItems'
 
-export type ServiceId = 'chest' | 'payouts' | 'bell' | 'attrs' | 'market' | 'offers' | 'horn' | 'menus'
+export type ServiceId = 'chest' | 'payouts' | 'bell' | 'attrs' | 'market' | 'offers' | 'horn' | 'menus' | 'allay'
 
 export type TriggerType =
   | 'terminal.paid'
@@ -9,6 +9,7 @@ export type TriggerType =
   | 'menu.clicked'
   | 'auction.listed'
   | 'decree.issued'
+  | 'corp.called'
 
 export type HopperEventType = 'offer.accepted' | 'mandate.charged' | 'mandate.ended'
 export type AllEventType = TriggerType | HopperEventType
@@ -78,6 +79,15 @@ export const TRIGGERS: Record<TriggerType, TriggerSpec> = {
     canOpenMenu: false,
     eventFuelIron: 0.25,
   },
+  'corp.called': {
+    id: 'corp.called',
+    hatLabel: '他の法人から公開関数が呼ばれたとき',
+    shortLabel: '他法人からの呼び出し',
+    jsdocType: 'CorpCalledEvent',
+    hasCustomer: true,
+    canOpenMenu: false,
+    eventFuelIron: 0,
+  },
 }
 
 export const TRIGGER_ORDER: TriggerType[] = [
@@ -87,7 +97,12 @@ export const TRIGGER_ORDER: TriggerType[] = [
   'menu.clicked',
   'auction.listed',
   'decree.issued',
+  'corp.called',
 ]
+
+export const CALLED_FORBIDDEN_SERVICES: readonly ServiceId[] = ['payouts', 'horn', 'allay', 'offers']
+export const ALLAY_CORP_HANDLE_RE = /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/
+export const ALLAY_FN_NAME_RE = /^[a-z0-9-]{1,32}$/
 
 export interface HopperEventSpec {
   id: HopperEventType
@@ -247,9 +262,21 @@ export const SERVICES: Record<ServiceId, ServiceSpec> = {
     feeG: 0,
     approxGPerItem: 25,
   },
+  allay: {
+    id: 'allay',
+    label: 'Allay',
+    consoleCheckLabel: 'Allay (nozk.allay)',
+    friendlyLabel: '他の法人の公開関数を呼ぶ',
+    namespace: 'nozk.allay',
+    fuelItemKey: 'COAL',
+    fuelItemJa: '石炭',
+    unitsPerUse: 1,
+    feeG: 0,
+    approxGPerItem: 12,
+  },
 }
 
-export const SERVICE_ORDER: ServiceId[] = ['chest', 'payouts', 'bell', 'attrs', 'market', 'offers', 'horn', 'menus']
+export const SERVICE_ORDER: ServiceId[] = ['chest', 'payouts', 'bell', 'attrs', 'market', 'offers', 'horn', 'menus', 'allay']
 
 export const DEFAULT_LIMITS = {
   cpu_ms: 50,
@@ -279,6 +306,7 @@ export const DEFAULT_LIMITS = {
   offers_per_day: 100,
   offer_name_max: 32,
   offer_expires_max_hours: 168,
+  allay_calls_per_run: 5,
 } as const
 
 export type AttrType = 'num' | 'choice' | 'bool' | 'date'
@@ -339,19 +367,30 @@ export interface ShopMenuDef {
   buttons: string[]
 }
 
+export interface ShopAllayEndpoint {
+  fn: string
+  fee: number
+  byCustomerOnly?: boolean
+  all?: boolean
+  resultJson: string
+}
+
 export interface ShopEnvironment {
   corpName: string
+  corpHandle?: string
   casinoLicensed?: boolean
   terminals: ShopTerminal[]
   shops: ShopChestShop[]
   forms: ShopFormDef[]
   menus: ShopMenuDef[]
+  allayEndpoints: ShopAllayEndpoint[]
   attrs: ShopAttrSchema[]
   hornTemplates: ShopHornTemplate[]
 }
 
 export const DEFAULT_SHOP_ENV: ShopEnvironment = {
   corpName: 'ノズク商会',
+  corpHandle: 'nozk-shop',
   casinoLicensed: false,
   terminals: [
     { id: '1', name: '本店のレジ' },
@@ -380,6 +419,15 @@ export const DEFAULT_SHOP_ENV: ShopEnvironment = {
       buttons: ['exchange', 'history', 'offer'],
     },
   ],
+  allayEndpoints: [
+    {
+      fn: 'sample-mall/add-points',
+      fee: 0,
+      byCustomerOnly: false,
+      all: true,
+      resultJson: '120',
+    },
+  ],
   attrs: [
     { key: 'spent', name: '累計利用額', type: 'num', unit: 'G', min: 0, max: null },
     { key: 'visits', name: '来店回数', type: 'num', unit: '回', min: 0, max: null },
@@ -395,11 +443,16 @@ export const DEFAULT_SHOP_ENV: ShopEnvironment = {
 export function normalizeShopEnv(raw?: Partial<ShopEnvironment> | null): ShopEnvironment {
   return {
     corpName: raw?.corpName ?? DEFAULT_SHOP_ENV.corpName,
+    corpHandle: typeof raw?.corpHandle === 'string' ? raw.corpHandle : DEFAULT_SHOP_ENV.corpHandle,
     casinoLicensed: Boolean(raw?.casinoLicensed),
     terminals: Array.isArray(raw?.terminals) && raw.terminals.length > 0 ? raw.terminals : structuredClone(DEFAULT_SHOP_ENV.terminals),
     shops: Array.isArray(raw?.shops) && raw.shops.length > 0 ? raw.shops : structuredClone(DEFAULT_SHOP_ENV.shops),
     forms: Array.isArray(raw?.forms) && raw.forms.length > 0 ? raw.forms : structuredClone(DEFAULT_SHOP_ENV.forms),
     menus: Array.isArray(raw?.menus) && raw.menus.length > 0 ? raw.menus : structuredClone(DEFAULT_SHOP_ENV.menus),
+    allayEndpoints:
+      Array.isArray(raw?.allayEndpoints) && raw.allayEndpoints.length > 0
+        ? raw.allayEndpoints
+        : structuredClone(DEFAULT_SHOP_ENV.allayEndpoints),
     attrs: Array.isArray(raw?.attrs) ? raw.attrs : structuredClone(DEFAULT_SHOP_ENV.attrs),
     hornTemplates: Array.isArray(raw?.hornTemplates) ? raw.hornTemplates : [],
   }
